@@ -49,7 +49,10 @@
  *              sent to a room address ("connect room:CODE"). While it
  *              connects, up to NETV_PENDING packets are held and sent once it
  *              is in the room. A failure is final for that context; the
- *              client's connect ends with the reason (NET_RoomFailed).
+ *              client's connect ends with the reason (NET_RoomFailed). There
+ *              is one joined room: while the client's connection uses it, a
+ *              packet to another room (a ping, an rcon) is refused with a
+ *              message. The socket's port is random (49152..65535).
  *
  * Relay configuration: the cvars net_relay_udp (native builds: the relay's
  * UDP "host:port"), net_relay (browser builds: its WebSocket URL),

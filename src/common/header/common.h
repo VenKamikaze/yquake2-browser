@@ -588,9 +588,11 @@ void NET_Sleep(int msec);
 /* vnet relay rooms (src/backends/generic/net_vnet.c) */
 void NET_Frame(void);                       /* once per frame, in every state */
 qboolean NET_IsRoomAddress(const char *s);  /* "room:..." */
-qboolean NET_RoomFailed(const char *servername); /* the client's room failed (said
-                                               on the console): end the connect */
-void NET_LeaveRoomSoon(void);               /* the client is done with its room */
+qboolean NET_RoomFailed(const char *servername); /* asked every frame for the
+                                               client's connection: its room failed
+                                               (said on the console), end it */
+void NET_LeaveRoomSoon(void);               /* the client is done with its room
+                                               (a disconnect, a new connect) */
 qboolean NET_AddressGone(netadr_t adr);     /* that player's room is closed */
 
 /*=================================================================== */

@@ -27,7 +27,7 @@ t_fail=0
 t_stopped=""
 t_orphans=0
 relay_bin="${RELAY_BIN:-$root/build/relay/vnet-relay}"
-probe_bin="$root/build/net/q2probe"
+probe_bin="${PROBE_BIN:-$root/build/net/q2probe}"	# PROBE_BIN: a probe built elsewhere (not rebuilt)
 q2ded_bin="${Q2DED_BIN:-$root/release/q2ded}"
 q2_data="${Q2_DATA:-$root/testdata}"
 
@@ -113,6 +113,7 @@ t_build_probe() {
 		"$root/src/backends/generic/net_frag.c" "$root/src/backends/generic/header/net_vnet.h"
 		"$root/src/backends/generic/header/net_frag.h" "$root/src/common/header/common.h"
 		"$root"/ext/vnet/src/*.c "$root/ext/vnet/include/vnet.h") s rebuild=0 vnet_objs=() f
+	[ -n "${PROBE_BIN:-}" ] && return 0
 	[ -f "$root/ext/vnet/include/vnet.h" ] || { echo "ext/vnet is not checked out: git submodule update --init" >&2; exit 2; }
 	[ -x "$probe_bin" ] || rebuild=1
 	for s in "${srcs[@]}"; do [ "$s" -nt "$probe_bin" ] && rebuild=1; done
@@ -226,9 +227,13 @@ t_q2ded() {
 		run=(setpriv --reuid=nobody --regid="$group" --clear-groups)
 	fi
 	# a server that floods its output must not fill the disk: 256 MB; its
-	# stdout is line-buffered (stdbuf) so the log can be read as it runs
+	# stdout is line-buffered (stdbuf) so the log can be read as it runs.
+	# stdin is a FIFO opened read-write: it never ends and never has data.
+	# (q2ded's NET_Sleep select()s on stdin; on /dev/null, always
+	# readable, it would never sleep and the game clock would run slow.)
+	mkfifo "$srv_dir/stdin"
 	( ulimit -f 262144; cd "$srv_dir" && exec env HOME="$srv_dir" ${T_ENV:-} stdbuf -oL "${run[@]}" \
-		"$q2ded_bin" -datadir "$q2_data" "$@" < /dev/null > "$srv_dir/out.txt" 2>&1 ) &
+		"$q2ded_bin" -datadir "$q2_data" "$@" <> "$srv_dir/stdin" > "$srv_dir/out.txt" 2>&1 ) &
 	srv_pid=$!
 	t_pids+=("$srv_pid")
 }

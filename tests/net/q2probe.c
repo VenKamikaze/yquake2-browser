@@ -28,6 +28,9 @@
  *                            line in a reply packet must be a cvarlist line;
  *                            with --strict also all lines in order and as
  *                            many as its "N cvars" says (no packet lost)
+ *   --drop-connect N         ignore the first N client_connect answers, as
+ *                            if they were lost (the probe sends connect
+ *                            again, from the same address and qport)
  *   --hold MS                at the end stay MS ms (in the room, connected)
  *   --join-only              only join the room (and stay --hold ms)
  *
@@ -196,6 +199,7 @@ static netadr_t room_to;
 static int timeout_ms = 20000;
 static int quiet_ms = 1500;
 static int failures;
+static int drop_connect;
 
 static void
 Probe_Sleep(int ms)
@@ -295,6 +299,13 @@ Probe_Ask(const char *text, int len, const char *want, char *reply, int replycap
 
 			if ((n > 4) && (*(int *)buf == -1) && !strncmp((char *)buf + 4, want, strlen(want)))
 			{
+				if (!strcmp(want, "client_connect") && (drop_connect > 0))
+				{
+					drop_connect--;
+					printf("probe: ignored a client_connect (--drop-connect)\n");
+					continue;
+				}
+
 				snprintf(reply, replycap, "%s", (char *)buf + 4);
 				return n;
 			}
@@ -404,6 +415,10 @@ main(int argc, char **argv)
 		{
 			hold_ms = atoi(argv[++i]);
 		}
+		else if (!strcmp(argv[i], "--drop-connect") && (i + 1 < argc))
+		{
+			drop_connect = atoi(argv[++i]);
+		}
 		else if (!strcmp(argv[i], "--connect"))
 		{
 			do_connect = true;
@@ -430,7 +445,7 @@ main(int argc, char **argv)
 		}
 		else
 		{
-			printf("usage: q2probe [--relay HOST:PORT] [--connect] [--long N] [--rcon CMD]\n"
+			printf("usage: q2probe [--relay HOST:PORT] [--connect [--drop-connect N]] [--long N] [--rcon CMD]\n"
 				   "               [--password PW] [--check-cvarlist [--strict]] [--join-only --hold MS]\n"
 				   "               [--timeout S] [--quiet MS] [--verbose] room:CODE|udp:HOST:PORT\n");
 			return 2;
@@ -607,15 +622,23 @@ main(int argc, char **argv)
 	{
 		static char output[1 << 20];
 		byte buf[4096];
-		int outlen = 0, packets = 0, fragmented = 0, last, start, bad = 0;
-		int count = -1;
+		int outlen = 0, packets = 0, fragmented = 0, last, start, bad = 0, sent;
+		int count = -1, reqlen;
 
-		n = snprintf(text, sizeof(text), "rcon %s %s", password, rcon);
-		Probe_SendOOB(text, n + 1);
-		start = last = Sys_Milliseconds();
+		reqlen = snprintf(text, sizeof(text), "rcon %s %s", password, rcon) + 1;
+		Probe_SendOOB(text, reqlen);
+		start = last = sent = Sys_Milliseconds();
 
 		while ((Sys_Milliseconds() - last < quiet_ms) || !packets)
 		{
+			/* the request again every second until a reply comes (it
+			   may have been lost) */
+			if (!packets && (Sys_Milliseconds() - sent >= 1000))
+			{
+				Probe_SendOOB(text, reqlen);
+				sent = Sys_Milliseconds();
+			}
+
 			while ((n = Probe_Receive(buf, sizeof(buf) - 1)) > 0)
 			{
 				char *body, *line, *nl;

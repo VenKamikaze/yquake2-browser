@@ -391,8 +391,7 @@ SV_Kick_f(void)
 static void
 SV_Status_f(void)
 {
-	int i, j;
-	size_t l;
+	int i;
 	client_t *cl;
 	char *s;
 	int ping;
@@ -432,24 +431,17 @@ SV_Status_f(void)
 			Com_Printf("%4i ", ping);
 		}
 
-		Com_Printf("%s", cl->name);
-		l = 16 - strlen(cl->name);
-
-		for (j = 0; j < l; j++)
-		{
-			Com_Printf(" ");
-		}
+		/* Field widths, not "16 - strlen()" in a size_t: a name or an
+		   address longer than its column (a relay room address,
+		   room:CODE/10.0.0.N:PORT, or a long IPv6 one) made that
+		   wrap and the padding loop never end. A long one now pushes
+		   the next column right, after a space. */
+		Com_Printf("%-15s ", cl->name);
 
 		Com_Printf("%7i ", svs.realtime - cl->lastmessage);
 
 		s = NET_AdrToString(cl->netchan.remote_address);
-		Com_Printf("%s", s);
-		l = 22 - strlen(s);
-
-		for (j = 0; j < l; j++)
-		{
-			Com_Printf(" ");
-		}
+		Com_Printf("%-21s ", s);
 
 		Com_Printf("%5i", cl->netchan.qport);
 

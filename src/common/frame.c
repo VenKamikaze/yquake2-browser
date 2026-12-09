@@ -924,8 +924,12 @@ Qcommon_Frame(int usec)
 
 	// Run the serverframe.
 	if (packetframe) {
-		SV_Frame(servertimedelta);
-		servertimedelta = 0;
+		// The server counts whole milliseconds: keep the rest for the
+		// next frame, or the server clock runs slow (by up to a
+		// millisecond each frame; a relay room's short NET_Sleep makes
+		// the frames more frequent).
+		SV_Frame(servertimedelta - servertimedelta % 1000);
+		servertimedelta %= 1000;
 
 		// Reset deltas if necessary.
 		packetdelta = 0;

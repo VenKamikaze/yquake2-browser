@@ -234,6 +234,31 @@ SVC_DirectConnect(void)
 			((cl->netchan.qport == qport) ||
 			 (adr.port == cl->netchan.remote_address.port)))
 		{
+			/* The same client asking again before it heard from us:
+			   our client_connect was lost (the client resends its
+			   connect until one arrives). The challenge proves the
+			   address, so answer again instead of leaving it to
+			   resend until this slot times out. */
+			if ((cl->state == cs_connected) && (cl->challenge == challenge) &&
+				(cl->netchan.qport == qport) && NET_CompareAdr(adr, cl->netchan.remote_address) &&
+				!NET_IsLocalAddress(adr))
+			{
+				Com_DPrintf("%s:connect again, client_connect sent again\n",
+						NET_AdrToString(adr));
+
+				if (sv_downloadserver->string[0])
+				{
+					Netchan_OutOfBandPrint(NS_SERVER, adr, "client_connect dlserver=%s",
+							sv_downloadserver->string);
+				}
+				else
+				{
+					Netchan_OutOfBandPrint(NS_SERVER, adr, "client_connect");
+				}
+
+				return;
+			}
+
 			if (!NET_IsLocalAddress(adr))
 			{
 				Com_DPrintf("%s:reconnect rejected : too soon\n",

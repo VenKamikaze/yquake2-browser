@@ -785,7 +785,8 @@ sequential is safer.
   networking design with many interacting states.
 - **Implementation notes (C4, as built):**
   - Commands: `tests/net/test-relay.sh [--only RE] [--impair SPEC] [--keep]`
-    (cases `no-relay`, `room`, `impaired`, `client`; about 20 s),
+    (cases `no-relay`, `room`, `impaired`, `lost-connect`, `vanished`,
+    `client`; about 40 s),
     `tests/net/test-relay-errors.sh [--only RE] [--keep]` (cases `no-relay`,
     `bad-code`, `no-room`, `room-full`, `unreachable`, `relay-killed`; about
     45 s). Both need `release/q2ded` and `testdata/`, build the relay
@@ -849,7 +850,7 @@ sequential is safer.
     (`NET_RoomFailed`, which also clears the failure, so the next `connect`
     starts afresh at once). A failure nobody took up that way (packets to
     the room outside a connect, such as `rcon`) makes a send try a new
-    context at most every 5 s. Retrying a join every 5 s would keep a player
+    context at most every 5 s; a `connect` clears it. Retrying a join every 5 s would keep a player
     on "Connecting" forever for a mistyped code. The host retries after 5 s,
     doubling to 60 s ("... A new room in N s."); `VNET_EPROTO`, `EINVAL`
     and `ENOTSUP` stop it ("Rooms are off until the relay setting
@@ -873,19 +874,72 @@ sequential is safer.
     CODE" when a room exists, else "room code: on the console after
     begin". Checked by hand under Xvfb with `xdotool` (typing a code joins
     the room; begin creates one), not by a committed test.
-  - Quake II itself, under impairment: the client never resends `connect`
-    after a lost `client_connect` (the server would answer "reconnect
-    rejected: too soon"), so the `impaired` case tries the probe up to 3
-    times; it passed on the first try in every run here, also with
-    `loss=10,dup=5,reorder=10`. The server logs a received rcon command
-    whole ("Rcon from ...:" and the text), which is how the tests prove a
-    1304-byte packet from the probe was reassembled; `cvarlist` is padded
-    with 40 cvars from a config in the server's home (the command line
-    takes 50 words) so that its reply is 4 fragmented packets.
+  - The server logs a received rcon command whole ("Rcon from ...:" and
+    the text), which is how the tests prove a 1304-byte packet from the
+    probe was reassembled; `cvarlist` is padded with 40 cvars from a config
+    in the server's home (the command line takes 50 words) so that its
+    reply is 4 fragmented packets. q2probe resends every request (also an
+    rcon) every second until an answer comes, so the `impaired` case runs
+    the probe once, also with `loss=10,dup=5,reorder=10`.
+  - **Review fixes (after 31bb72c):**
+    - `status` (sv_cmd.c) padded its columns with `16 - strlen()` and
+      `22 - strlen()` in a `size_t`: a room address
+      (`room:CODE/10.0.0.N:PORT`, longer than 22) wrapped it and the server
+      hung for good (a long IPv6 address does the same upstream). Now
+      `%-15s ` and `%-21s ` (same output for short values, a space after a
+      long one). Test: `room` lists a connected room player by `rcon
+      status`.
+    - A joiner's socket gets a random port (49152..65535, again on
+      `VNET_EADDRINUSE`): the relay gives a new member the lowest free
+      10.0.0.N and vnet's first port was always 49152, so after a player
+      vanished without a disconnect (a crash; in C5 a closed tab) the next
+      joiner had the same address and port and the server rejected it as
+      "reconnect rejected: too soon" until the old one timed out. Test:
+      `vanished` (relay `-session-timeout 3s`; B gets A's 10.0.0.N).
+    - `SVC_DirectConnect` (sv_conless.c, all transports): a repeated
+      connect from a slot still `cs_connected`, with the same full address,
+      qport and challenge, is answered with `client_connect` again instead
+      of being dropped as "too soon" (the challenge proves the address).
+      Quake II's client resends its connect until it hears back, so a lost
+      `client_connect` cost it up to 2 minutes before. Test:
+      `lost-connect` (q2probe `--drop-connect 1` ignores the first answer
+      and sends connect again from the same address and qport; the real
+      client keeps its room context and address while it resends).
+    - The relay's room code is checked (`NETV_ParseCode`) before it reaches
+      the console, `net_room`, addresses and userinfo; a bad one fails the
+      context with `VNET_EPROTO`. A negative `vnet_recvfrom` result other
+      than `VNET_EMSGSIZE` ends the frame's drain (no endless loop on
+      `EBADF`).
+    - One joined room at a time: while the client's connection uses its
+      room (`NET_RoomFailed` is asked about it every frame), a packet to
+      another room (an address-book ping, `rcon` with `rcon_address`) is
+      refused with "Not sent to room Y: this client is in room X, one room
+      at a time (disconnect first)." instead of tearing the connection
+      down. `connect` calls `NET_LeaveRoomSoon`, which also clears a
+      failure nobody reported (an rcon that could not join), so the next
+      `connect` to that code tries again and says why if it fails. Checked
+      by hand with the SDL2 client under Xvfb (`pingservers` in the game,
+      then `rcon` and `connect` to a code that is no room).
+    - Dedicated `Qcommon_Frame` (frame.c) keeps the sub-millisecond rest
+      of `servertimedelta` for the next server frame: the server counts
+      whole milliseconds, and dropping the rest made its clock about 3 %
+      slow (more frames in mixed mode; measured with `timelimit 0.25`: 15
+      game seconds took 15.2 s before, 14.7-15.0 s now).
+    - The tests give q2ded a FIFO opened read-write as stdin (`lib.sh`):
+      upstream `NET_Sleep` `select()`s on stdin, and `/dev/null` is always
+      readable.
+    - `addip`/`SV_FilterPacket` (game, `g_svcmds.c`) parses a room
+      player's userinfo "ip" (`room:CODE/...`) as 0.0.0.0, so IP filters
+      cannot single out a room player (comment there).
+    - `lib.sh` takes `PROBE_BIN` (a probe built elsewhere) besides
+      `Q2DED_BIN`; the new `room` status check, `lost-connect` and
+      `vanished` were run against 31bb72c's q2ded and q2probe and failed
+      there (server hung on `status`; "too soon" timeouts).
   - Acceptance as run: 1 `test-relay.sh --only no-relay` (UDP 27910, rcon
     over UDP, `net_status` shows no relay and both rooms off); 2 and 5
     `--only room`; 3 `--only impaired`; 4 `test-relay-errors.sh`; 6 `--only
-    client` (SDL2 build, `WITH_SDL3=no`, under `xvfb-run`). All passed, as
+    client` (SDL2 build, `WITH_SDL3=no`, under `xvfb-run`); the review
+    fixes `--only 'room|lost-connect|vanished'`. All passed, as
     did `scripts/test-native-unit.sh`, `make WITH_VNET=no`, CMake native
     with ctest, `scripts/build-wasm.sh`, `tests/web/smoke.js`,
     `tests/web/gameload.js`, `scripts/check-game-abi.sh`,

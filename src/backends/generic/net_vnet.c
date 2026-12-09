@@ -189,6 +189,10 @@ NET_AddressGone(netadr_t adr)
    sends to it again ("reconnect" waits 1.5 s, CL_Reconnect_f). */
 #define CLIENT_LEAVE_MS 5000
 
+/* The client's connection asks about its room every frame
+   (NET_RoomFailed); a room asked about this recently is in use. */
+#define CLIENT_IN_USE_MS 3000
+
 /* The host's next room after a failure: 5 s, doubling up to 60 s. */
 #define HOST_RETRY_FIRST_MS 5000
 #define HOST_RETRY_MAX_MS 60000
@@ -229,6 +233,8 @@ typedef struct
 
 	qboolean leaving;                 /* NS_CLIENT: leave at leave_ms */
 	int leave_ms;
+	int in_use_ms;                    /* NS_CLIENT: the client's connection
+	                                     last asked about this room then */
 
 	char relay_key[512];              /* the relay settings of the last context */
 
@@ -290,6 +296,21 @@ NETV_Mix(uint64_t x)
 	x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
 	x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
 	return x ^ (x >> 31);
+}
+
+/* A random number that differs between runs and between processes started
+   together (randk() is the same sequence in every run). */
+static uint64_t
+NETV_Random(void)
+{
+	static uint64_t state;
+	int local;
+
+	state = NETV_Mix(state ^ (uint64_t)time(NULL) ^
+			((uint64_t)(unsigned int)Sys_Milliseconds() << 24) ^
+			((uint64_t)(size_t)&local << 8));
+
+	return state;
 }
 
 static void
@@ -595,6 +616,7 @@ NETV_Create(netv_slot_t *slot, const char *code, int port)
 	}
 
 	slot->generation = netv_generation;
+	slot->in_use_ms = Sys_Milliseconds() - CLIENT_IN_USE_MS;
 	NETV_RelayKey(slot->relay_key, sizeof(slot->relay_key));
 
 	vnet_config_init(&cfg);
@@ -632,7 +654,37 @@ NETV_Create(netv_slot_t *slot, const char *code, int port)
 		return false;
 	}
 
-	slot->sock = vnet_open(slot->ctx, (uint16_t)port);
+	if (port)
+	{
+		slot->sock = vnet_open(slot->ctx, (uint16_t)port);
+	}
+	else
+	{
+		int tries;
+
+		/* A joiner's port is random (49152..65535), not vnet's first
+		   free one: the relay gives a new member the lowest free
+		   10.0.0.N, so a player who vanished without a disconnect (a
+		   crash, a closed tab) and the next one to join would have
+		   the same address and port, and the server would reject the
+		   new one as a "reconnect too soon" until the old one timed
+		   out. */
+		for (tries = 0; tries < 16; tries++)
+		{
+			slot->sock = vnet_open(slot->ctx,
+					(uint16_t)(49152 + NETV_Random() % 16384));
+
+			if (slot->sock != VNET_EADDRINUSE)
+			{
+				break;
+			}
+		}
+
+		if (slot->sock == VNET_EADDRINUSE)
+		{
+			slot->sock = vnet_open(slot->ctx, 0);
+		}
+	}
 
 	if (slot->sock < 0)
 	{
@@ -673,8 +725,21 @@ NETV_Pump(netv_slot_t *slot)
 			return -1;
 		}
 
-		memcpy(slot->room, st.room, ROOM_CODE_LEN);
-		slot->room[ROOM_CODE_LEN] = '\0';
+		/* the relay's code goes to the console, net_room, userinfo
+		   "ip" and addresses: only a well-formed one */
+		size_t len = 0;
+
+		while ((len < sizeof(st.room)) && st.room[len])
+		{
+			len++;
+		}
+
+		if (!NETV_ParseCode(st.room, len, slot->room))
+		{
+			slot->room[0] = '\0';
+			slot->error = VNET_EPROTO;
+			return NETV_FAILED;
+		}
 		snprintf(slot->self, sizeof(slot->self), "%i.%i.%i.%i", st.self.bytes[0],
 				st.self.bytes[1], st.self.bytes[2], st.self.bytes[3]);
 
@@ -1005,6 +1070,19 @@ NETV_ClientSend(netv_slot_t *slot, int length, const void *data, netadr_t to)
 			return;
 		}
 
+		/* There is one joined room. The client's connection (connecting
+		   or in the game) keeps it: a ping or an rcon to another room
+		   would end that connection, so it is refused. "connect"
+		   disconnects first, which lets the room go. */
+		if (slot->ctx && !slot->leaving && (slot->state != NETV_FAILED) &&
+			(NETV_Since(slot->in_use_ms) < CLIENT_IN_USE_MS))
+		{
+			Com_Printf("Not sent to room %s: this client is in room %s, one room at a time (disconnect first).\n",
+					code, slot->wanted);
+			slot->counters.send_dropped++;
+			return;
+		}
+
 		NETV_Destroy(slot);
 		slot->state = NETV_OFF;
 		snprintf(slot->wanted, sizeof(slot->wanted), "%s", code);
@@ -1202,14 +1280,16 @@ NETV_GetPacket(netsrc_t sock, netadr_t *from, sizebuf_t *msg)
 	{
 		n = vnet_recvfrom(slot->ctx, slot->sock, buf, sizeof(buf), &va);
 
-		if ((n == VNET_EAGAIN) || (n == VNET_EIO))
+		if (n == VNET_EMSGSIZE)
 		{
-			return false; /* nothing more, or a transient error: next frame */
+			continue; /* consumed by vnet; can't happen with this buffer */
 		}
 
 		if (n < 0)
 		{
-			continue; /* VNET_EMSGSIZE can't happen with this buffer */
+			/* nothing more (EAGAIN), a transient error (EIO), or one
+			   that would repeat (EBADF, any later code): next frame */
+			return false;
 		}
 
 		/* 10.0.0.254 and .255 are the relay's own, never a member */
@@ -1345,7 +1425,7 @@ NET_RoomFailed(const char *servername)
 	char code[ROOM_CODE_LEN + 1];
 	const char *p, *end;
 
-	if (!NET_IsRoomAddress(servername) || (slot->state != NETV_FAILED))
+	if (!NET_IsRoomAddress(servername) || (slot->state == NETV_OFF))
 	{
 		return false;
 	}
@@ -1361,6 +1441,14 @@ NET_RoomFailed(const char *servername)
 		return false;
 	}
 
+	/* the client's connection is to this room (see NETV_ClientSend) */
+	slot->in_use_ms = Sys_Milliseconds();
+
+	if (slot->state != NETV_FAILED)
+	{
+		return false;
+	}
+
 	/* reported: the next connect starts afresh */
 	slot->state = NETV_OFF;
 
@@ -1372,10 +1460,20 @@ NET_LeaveRoomSoon(void)
 {
 	netv_slot_t *slot = &slots[NS_CLIENT];
 
+	/* no connection uses the room now */
+	slot->in_use_ms = Sys_Milliseconds() - CLIENT_IN_USE_MS;
+
 	if (slot->ctx && !slot->leaving)
 	{
 		slot->leaving = true;
 		slot->leave_ms = Sys_Milliseconds() + CLIENT_LEAVE_MS;
+	}
+
+	/* A failure nobody reported (an rcon or a ping that could not join)
+	   must not end the next connect to that room at once. */
+	if (slot->state == NETV_FAILED)
+	{
+		slot->state = NETV_OFF;
 	}
 }
 

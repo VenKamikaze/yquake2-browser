@@ -22,19 +22,30 @@
 #              it reassembled two fragments) and the complete "rcon cvarlist"
 #              (several print packets of up to 1394 bytes, each sent as two
 #              fragments; every line well formed, as many as "N cvars" says);
-#              the server's net_status counts assembled packets; and a plain
-#              UDP getchallenge to 127.0.0.1:27910 is still answered (mixed)
+#              the server's net_status counts assembled packets; "rcon
+#              status" answers and lists a connected room player (its long
+#              address once hung the server); and a plain UDP getchallenge
+#              to 127.0.0.1:27910 is still answered (mixed)
 #   impaired   the same with VNET_IMPAIR on the server and on the probe (a seed
 #              each; default lat=30,jit=10,loss=3,dup=2,reorder=3): challenge
 #              and connect succeed, the long packet arrives whole, nothing that
 #              arrives is corrupted (lost replies are allowed), and vnet says
-#              it took the impairment in both processes
+#              it took the impairment in both processes (one probe run: a
+#              lost answer is asked for again, a lost client_connect too)
+#   lost-connect  the probe takes the server's first client_connect as lost
+#              and sends connect again (same address and qport): the server
+#              answers again at once instead of "reconnect rejected: too soon"
+#   vanished   a connected player is killed (no disconnect); once the relay
+#              has dropped it, the next joiner gets its 10.0.0.N and still
+#              gets client_connect at once (joiners use a random port)
 #   client     the native client (release/quake2, SDL 2 or 3, under xvfb-run)
 #              joins the room with "connect room:CODE" and enters the game;
 #              then a second client is refused by a code that is no room and
 #              stops connecting. Skipped (said so) without release/quake2 or
 #              xvfb-run.
 # Exit status: 0 pass, 1 fail, 2 bad set-up.
+# Option parsing, --help, --list and the want/has helpers are adapted from
+# doomlegacy-browser tests/net/test-relay.sh.
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -51,7 +62,7 @@ while [ $# -gt 0 ]; do
 		*) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
 	esac
 done
-cases="no-relay room impaired client"
+cases="no-relay room impaired lost-connect vanished client"
 if [ "$list" = 1 ]; then echo $cases | tr ' ' '\n'; exit 0; fi
 want() { [ -z "$only" ] || [[ "$1" =~ $only ]]; }
 has() { grep -qaE -- "$2" "$1" 2>/dev/null; }	# has FILE REGEX
@@ -99,7 +110,7 @@ no_relay_case() {
 # room_run NAME STRICT: a server with a relay and the probe; STRICT=1 checks
 # that nothing was lost
 room_run() {
-	local name="$1" strict="$2" sd code tries st long
+	local name="$1" strict="$2" sd code st long
 	t_start_relay
 	local R="127.0.0.1:$relay_port"
 	local t0=$SECONDS
@@ -114,21 +125,14 @@ room_run() {
 	t_check "$name: the server says how players join" \
 		has "$sd/out.txt" "^Players join with \"connect room:$code\""
 
-	# A lost client_connect is never sent again (Quake II's server rejects a
-	# repeated connect from the same address as "too soon"): under loss the
-	# probe may need a second try, from a new context and address.
 	local args=(--relay "$R" --timeout 15 --connect --long 1300 --rcon cvarlist --check-cvarlist)
 	[ "$strict" = 1 ] && args+=(--strict)
-	for tries in 1 2 3; do
-		T_ENV="${PROBE_ENV:+${PROBE_ENV}$tries}" t_probe "$name-probe-$tries" "${args[@]}" "room:$code"
-		st=$t_status
-		[ "$st" = 4 ] && [ "$strict" = 0 ] && has "$probe_out" '^probe: challenge' && continue
-		break
-	done
+	T_ENV="${PROBE_ENV:-}" t_probe "$name-probe" "${args[@]}" "room:$code"
+	st=$t_status
 	local po="$probe_out"
 	t_check "$name: the probe joined the room by its code" has "$po" "^Joined room $code as 10\.0\.0\.[0-9]+\.$"
 	t_check "$name: challenge" has "$po" '^probe: challenge [0-9]+$'
-	t_check "$name: client_connect (try $tries)" has "$po" '^probe: client_connect$'
+	t_check "$name: client_connect" has "$po" '^probe: client_connect$'
 	t_check "$name: the server saw the player connect" has "$sd/out.txt" '^q2probe connected'
 	long="$(sed -n 's/^probe: long sent: //p' "$po")"
 	t_check "$name: the server logged the whole 1304-byte rcon packet (two fragments put together)" \
@@ -146,17 +150,22 @@ room_run() {
 		bash -c '! grep -qa "FAIL" "$1" && [ "$2" = 0 ]' _ "$po" "$st"
 
 	# the server's own counters: it put fragmented packets together
-	# (one rcon request, not sent again: under loss, ask up to 3 times)
-	for tries in 1 2 3; do
-		t_probe "$name-status-$tries" --relay "$R" --timeout 10 --rcon net_status "room:$code"
-		has "$probe_out" '^  received [0-9]+ \(whole' && break
-	done
+	t_probe "$name-status" --relay "$R" --timeout 10 --rcon net_status "room:$code"
 	local assembled
 	assembled="$(sed -n 's/^  received [0-9]* (whole [0-9]*, assembled \([0-9]*\)).*/\1/p' "$probe_out" | head -1)"
 	t_check "$name: the server's net_status shows its room and packets it assembled (${assembled:-none})" \
 		bash -c 'grep -qa "^host room: in the room $1 as 10.0.0.1" "$2" && [ "${3:-0}" -ge 1 ]' _ "$code" "$probe_out" "$assembled"
 
 	if [ "$name" = room ]; then
+		# "status" lists a player whose address (room:CODE/10.0.0.N:PORT) is
+		# longer than its column; the padding loop once never ended there
+		t_probe_bg "$name-player" --relay "$R" --timeout 10 --connect --hold 20000 "room:$code"
+		local pp=$probe_pid ppo="$probe_out"
+		t_wait_for "$ppo" '^probe: client_connect$' 10
+		t_probe "$name-rcon-status" --relay "$R" --timeout 10 --rcon status "room:$code"
+		t_check "$name: rcon status answers and lists the room player (status $t_status)" \
+			has "$probe_out" "^ *[0-9]+ +[0-9-]+ +CNCT q2probe +[0-9]+ room:$code/10\.0\.0\.[0-9]+:[0-9]+ +[0-9]+$"
+		t_stop_pid "$pp"
 		t_probe "$name-cvar" --relay "$R" --timeout 15 --rcon net_room "room:$code"
 		t_check "$name: the read-only cvar net_room holds the code" has "$probe_out" "\"net_room\" is \"$code\""
 		t_probe "$name-udp" --timeout 10 udp:127.0.0.1:27910
@@ -182,6 +191,62 @@ room_case() {
 impaired_case() {
 	t_note "impaired: the same with VNET_IMPAIR=$impair on both"
 	SRV_ENV="VNET_IMPAIR=$impair,seed=11" PROBE_ENV="VNET_IMPAIR=$impair,seed=2" room_run impaired 0
+}
+
+# host_room NAME [relay flags...]: a relay and a q2ded hosting a room on it;
+# sets R, code, sd (status 1 if no room code came)
+host_room() {
+	local name="$1"; shift
+	t_start_relay "$@"
+	R="127.0.0.1:$relay_port"
+	t_q2ded "$name-srv" +set net_relay_udp "$R" +set maxclients 4 +set deathmatch 1 +set rcon_password x +map demo1
+	sd="$srv_dir"
+	if ! code="$(t_room_code "$sd/out.txt" 20)"; then
+		t_bad "$name: the server printed a room code"
+		stop_server "$name"; t_stop_pid "$relay_pid"
+		return 1
+	fi
+}
+
+lost_connect_case() {
+	t_note "lost-connect: the server's first client_connect is lost"
+	local R code sd t0
+	host_room lost-connect || return
+	# the probe ignores the first answer, as if lost, and sends connect
+	# again from the same address and qport, as the client does
+	t0=$SECONDS
+	t_probe lost-connect --relay "$R" --timeout 15 --connect --drop-connect 1 "room:$code"
+	t_check "lost-connect: the first client_connect was taken as lost" \
+		has "$probe_out" '^probe: ignored a client_connect'
+	t_check "lost-connect: the repeated connect is answered ($((SECONDS - t0)) s, status $t_status)" \
+		bash -c 'grep -qa "^probe: client_connect$" "$1" && [ "$2" = 0 ] && [ "$3" -le 6 ]' _ "$probe_out" "$t_status" "$((SECONDS - t0))"
+	t_check "lost-connect: the server kept one player for it, not two" \
+		test "$(grep -ac '^q2probe connected' "$sd/out.txt")" = 1
+	stop_server lost-connect
+	t_stop_pid "$relay_pid"
+}
+
+vanished_case() {
+	t_note "vanished: a player vanishes without a disconnect, the next one joins"
+	local R code sd t0 a b
+	# the relay drops a silent member after 3 s, so the next joiner gets
+	# the vanished player's 10.0.0.N
+	host_room vanished -keepalive 1s -session-timeout 3s || return
+	t_probe_bg vanished-a --relay "$R" --timeout 10 --connect --hold 60000 "room:$code"
+	local pa=$probe_pid ao="$probe_out"
+	t_wait_for "$ao" '^probe: client_connect$' 10
+	t_check "vanished: player A is in" has "$ao" '^probe: client_connect$'
+	kill -KILL "$pa" 2>/dev/null; wait "$pa" 2>/dev/null
+	sleep 5
+	t0=$SECONDS
+	t_probe vanished-b --relay "$R" --timeout 15 --connect "room:$code"
+	a="$(sed -n 's/^Joined room .* as \(10\.0\.0\.[0-9]*\)\.$/\1/p' "$ao")"
+	b="$(sed -n 's/^Joined room .* as \(10\.0\.0\.[0-9]*\)\.$/\1/p' "$probe_out")"
+	t_check "vanished: B got A's address ($a, $b): the case that matters" test -n "$a" -a "$a" = "$b"
+	t_check "vanished: B gets client_connect at once ($((SECONDS - t0)) s, status $t_status)" \
+		bash -c 'grep -qa "^probe: client_connect$" "$1" && [ "$2" = 0 ] && [ "$3" -le 5 ]' _ "$probe_out" "$t_status" "$((SECONDS - t0))"
+	stop_server vanished
+	t_stop_pid "$relay_pid"
 }
 
 client_case() {
@@ -247,5 +312,7 @@ t_client() {
 want no-relay && no_relay_case
 want room && room_case
 want impaired && impaired_case
+want lost-connect && lost_connect_case
+want vanished && vanished_case
 want client && client_case
 t_result

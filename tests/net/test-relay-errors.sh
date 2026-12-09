@@ -27,6 +27,8 @@
 #                 the relay comes back on the same address and the host
 #                 announces a new room code
 # Exit status: 0 pass, 1 fail, 2 bad set-up.
+# Option parsing, --help, --list and the want/has helpers are adapted from
+# doomlegacy-browser tests/net/test-relay-errors.sh.
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 

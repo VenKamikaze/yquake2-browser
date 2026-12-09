@@ -217,6 +217,11 @@ CL_Connect_f(void)
 	NET_Config(true); /* allow remote */
 	CL_Disconnect();
 
+	/* a relay room (vnet) of an earlier connect or rcon is let go, and
+	   a failure nobody reported doesn't end this connect at once (when
+	   not connected, CL_Disconnect returned before doing that) */
+	NET_LeaveRoomSoon();
+
 	cls.state = ca_connecting;
 	Q_strlcpy(cls.servername, server, sizeof(cls.servername));
 	cls.connect_time = -99999; /* HACK: CL_CheckForResend() will fire immediately */

@@ -136,6 +136,12 @@ StringToFilter(char *s, ipfilter_t *f)
 	return true;
 }
 
+/*
+ * A player in a relay room has the userinfo "ip"
+ * room:CODE/10.0.0.N:PORT (src/backends/generic/net_vnet.c),
+ * which parses as 0.0.0.0 here: addip can't single out a room
+ * player (only a filter that matches 0.0.0.0 matches all of them).
+ */
 qboolean
 SV_FilterPacket(char *from)
 {
