@@ -24,7 +24,8 @@
 # Idempotent: a checkout already at the pinned commit with the patches
 # applied is left alone (so a build is not redone); anything else (another
 # commit, a hand edit, a patch out of date) is reset to the pinned commit
-# and patched again. GitHub's archive downloads are never used.
+# and patched again (untracked files are removed too, ignored build output is
+# kept). GitHub's archive downloads are never used.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -62,18 +63,27 @@ fetch_one() {
 	if [ ! -d "$dir/.git" ]; then
 		git -C "$dir" init -q
 	fi
-	git -C "$dir" remote remove origin 2>/dev/null || true
-	git -C "$dir" remote add origin "$ADDONS_GIT_URL/$name"
+	if [ "$(git -C "$dir" remote get-url origin 2>/dev/null || true)" != "$ADDONS_GIT_URL/$name" ]; then
+		git -C "$dir" remote remove origin 2>/dev/null || true
+		git -C "$dir" remote add origin "$ADDONS_GIT_URL/$name"
+	fi
 
 	# The stamp says what the tree looked like when this script finished:
-	# the commit, the patches and the resulting diff.
+	# the commit, the patches and the whole state of the tree (staged and
+	# unstaged edits, untracked files; ignored build output does not count).
+	state() {
+		{ git -C "$dir" status --porcelain --untracked-files=all
+		  git -C "$dir" diff HEAD
+		  git -C "$dir" ls-files --others --exclude-standard -z | xargs -0 -r -I{} sha256sum "$dir/{}"
+		} 2>/dev/null | sha256sum | cut -d' ' -f1
+	}
 	local want have="" patchsum="none"
 	if [ "${#patches[@]}" -gt 0 ]; then
 		patchsum="$(cat "${patches[@]}" | sha256sum | cut -d' ' -f1)"
 	fi
 	local stamp="$dir/.git/yq2-browser-stamp"
 	[ -f "$stamp" ] && have="$(cat "$stamp")"
-	want="$sha $patchsum $(git -C "$dir" diff 2>/dev/null | sha256sum | cut -d' ' -f1)"
+	want="$sha $patchsum $(state)"
 	if [ "$(git -C "$dir" rev-parse -q --verify HEAD 2>/dev/null || true)" = "$sha" ] && [ "$have" = "$want" ]; then
 		echo "fetch-addons.sh: $name: $tag ($sha) ready"
 		return 0
@@ -91,6 +101,7 @@ fetch_one() {
 
 	git -C "$dir" checkout -q -f --detach "$sha"
 	git -C "$dir" reset -q --hard "$sha"
+	git -C "$dir" clean -q -fd
 	local p
 	for p in "${patches[@]}"; do
 		git -C "$dir" apply --whitespace=nowarn "$p"
@@ -101,7 +112,7 @@ fetch_one() {
 		echo "fetch-addons.sh: $name: checkout is not $sha" >&2
 		exit 1
 	fi
-	echo "$sha $patchsum $(git -C "$dir" diff | sha256sum | cut -d' ' -f1)" >"$stamp"
+	echo "$sha $patchsum $(state)" >"$stamp"
 	echo "fetch-addons.sh: $name: $tag ($sha) ready in $dir"
 }
 

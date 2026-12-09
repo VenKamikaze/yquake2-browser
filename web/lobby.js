@@ -268,8 +268,12 @@
     if (kind === 'join') { out.push('connect room:' + code); return out; }
     var h = hostSettings();
     out.push('killserver');
-    h.sets.forEach(function (s) { out.push('set ' + s[0] + ' "' + s[1] + '"'); });
-    if (!h.sets.some(function (s) { return s[0] === 'game'; })) { out.push('set game ""'); }
+    h.sets.forEach(function (s) { if (s[0] !== 'game') { out.push('set ' + s[0] + ' "' + s[1] + '"'); } });
+    // The game directory with the plain cvar command, not "set": that is what makes it the game to return to
+    // (userGivenGame, src/common/cvar.c). With "set" the client's disconnect inside "map" put the game given at
+    // the start back (the base game) before the server started.
+    var g = h.sets.filter(function (s) { return s[0] === 'game'; })[0];
+    out.push('game "' + (g ? g[1] : '') + '"');
     out.push('map ' + h.map);
     return out;
   }
@@ -513,7 +517,12 @@
     $('joinbtn').addEventListener('click', onJoin);
     $('hostgame').addEventListener('change', fillMaps);
     $('hostmode').addEventListener('change', fillMost);
-    $('startgame').addEventListener('change', updateStart);
+    $('startgame').addEventListener('change', function () {
+      // hosting starts from the game chosen under Play, when that game can be hosted
+      var g = $('startgame').value;
+      if (games[g] && Array.prototype.some.call($('hostgame').options, function (o) { return o.value === g; })) { $('hostgame').value = g; fillMaps(); }
+      updateStart();
+    });
     $('copylink').addEventListener('click', function () {
       var r = room();
       if (!r) { return; }

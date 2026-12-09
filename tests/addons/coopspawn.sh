@@ -35,7 +35,9 @@ for n in "${names[@]}"; do
 	else
 		matchtype="char *"
 	fi
-	cc -std=gnu11 -DG_FIND_MATCH_TYPE="$matchtype" -Wall -Wno-unused-function -fno-strict-aliasing -fwrapv \
+	xship=()
+	grep -q '"xship"' "$tmp/client.c" && xship=(-DHAVE_XSHIP)
+	cc -std=gnu11 "${xship[@]}" -DG_FIND_MATCH_TYPE="$matchtype" -Wall -Wno-unused-function -fno-strict-aliasing -fwrapv \
 		-DSPAWN_FN_FILE="\"$tmp/$n-spawn.inc\"" -I"$src" \
 		-o "$tmp/$n-test" "$root/tests/addons/coopspawn.c" "$src/shared/shared.c" -lm
 	echo "== $n"

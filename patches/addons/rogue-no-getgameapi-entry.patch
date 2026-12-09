@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Browser port patch for the yquake2/rogue addon (applied by
+# scripts/fetch-addons.sh to the pinned checkout; never edit the fetched tree).
+#
+# The generated savegame function tables list GetGameAPI, which no entity
+# ever points at. In a side module the address of that exported function is a
+# GOT.func import of the module's own, which scripts/check-game-abi.sh and the
+# engine's pre-load check refuse (a module may import only what the engine
+# exports). baseq2 upstream has no such entry. Removing it changes no saved
+# game: functions are saved by name, and this one is never saved.
+#
+diff --git a/src/savegame/tables/gamefunc_decs.h b/src/savegame/tables/gamefunc_decs.h
+index 76d34e8..d31e901 100644
+--- a/src/savegame/tables/gamefunc_decs.h
++++ b/src/savegame/tables/gamefunc_decs.h
+@@ -1247,7 +1247,6 @@ extern edict_t * CreateTargetChangeLevel ( char * map ) ;
+ extern void ClientEndServerFrames ( void ) ;
+ extern void Com_Printf ( const char * msg , ... ) ;
+ extern void Sys_Error ( const char * error , ... ) ;
+-extern game_export_t * GetGameAPI ( game_import_t * import ) ;
+ extern void ShutdownGame ( void ) ;
+ extern void SP_xatrix_item ( edict_t * self ) ;
+ extern void SetItemNames ( void ) ;
+diff --git a/src/savegame/tables/gamefunc_list.h b/src/savegame/tables/gamefunc_list.h
+index a76f978..ad3b3cd 100644
+--- a/src/savegame/tables/gamefunc_list.h
++++ b/src/savegame/tables/gamefunc_list.h
+@@ -1247,7 +1247,6 @@
+ {"ClientEndServerFrames", (byte *)ClientEndServerFrames},
+ {"Com_Printf", (byte *)Com_Printf},
+ {"Sys_Error", (byte *)Sys_Error},
+-{"GetGameAPI", (byte *)GetGameAPI},
+ {"ShutdownGame", (byte *)ShutdownGame},
+ {"SP_xatrix_item", (byte *)SP_xatrix_item},
+ {"SetItemNames", (byte *)SetItemNames},

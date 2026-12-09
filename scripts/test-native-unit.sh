@@ -62,9 +62,18 @@ for mode in "${modes[@]}"; do
 	done
 done
 
-# The addons' co-op spawn patch, when scripts/fetch-addons.sh has been run.
-if [ -f "${DEPS_DIR:-$root/build-deps}/addons/xatrix/src/player/client.c" ]; then
-	echo "== coopspawn (xatrix, rogue)"
-	"$root/tests/addons/coopspawn.sh"
+# The addons' co-op spawn patch and the fetch script's repairs, for the addons
+# scripts/fetch-addons.sh has fetched.
+spawn=()
+for a in xatrix rogue; do
+	[ -f "${DEPS_DIR:-$root/build-deps}/addons/$a/src/player/client.c" ] && spawn+=("$a")
+done
+if [ "${#spawn[@]}" -gt 0 ]; then
+	echo "== coopspawn (${spawn[*]})"
+	"$root/tests/addons/coopspawn.sh" "${spawn[@]}"
+	if [ -d "${DEPS_DIR:-$root/build-deps}/addons/xatrix/.git" ]; then
+		echo "== fetch-addons repairs"
+		"$root/tests/addons/fetch.sh"
+	fi
 fi
 echo "test-native-unit.sh: all passed"

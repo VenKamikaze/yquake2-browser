@@ -999,38 +999,52 @@ endif()
 # build is scripts/build-native.sh --addons, which uses the addons' own
 # Makefiles). An addon whose sources are not there is skipped with a notice.
 set(YQ2_ADDONS_DIR "" CACHE PATH "Directory with the addon sources (ctf, xatrix, rogue), see scripts/fetch-addons.sh")
-if(YQ2_ADDONS_DIR)
-	foreach(addon ctf xatrix rogue)
-		set(addonDir ${YQ2_ADDONS_DIR}/${addon})
-		if(NOT EXISTS ${addonDir}/src/g_main.c)
+foreach(addon ctf xatrix rogue)
+	set(addonDir ${YQ2_ADDONS_DIR}/${addon})
+	if(NOT YQ2_ADDONS_DIR OR NOT EXISTS ${addonDir}/src/g_main.c)
+		if(YQ2_ADDONS_DIR)
 			message(NOTICE "addon ${addon}: no sources in ${addonDir} (scripts/fetch-addons.sh), not built")
-			continue()
 		endif()
-		file(GLOB_RECURSE addonSources CONFIGURE_DEPENDS ${addonDir}/src/*.c)
-		file(GLOB_RECURSE addonHeaders CONFIGURE_DEPENDS ${addonDir}/src/*.h)
-		add_library(game_${addon} MODULE ${addonSources} ${addonHeaders})
+		# an addon built before must not be deployed from a stale directory
+		file(GLOB addonStale ${CMAKE_BINARY_DIR}/release/${addon} ${CMAKE_BINARY_DIR}/release/*/${addon})
+		if(addonStale)
+			file(REMOVE_RECURSE ${addonStale})
+		endif()
+		continue()
+	endif()
+	file(GLOB_RECURSE addonSources CONFIGURE_DEPENDS ${addonDir}/src/*.c)
+	file(GLOB_RECURSE addonHeaders CONFIGURE_DEPENDS ${addonDir}/src/*.h)
+	add_library(game_${addon} MODULE ${addonSources} ${addonHeaders})
+	set_target_properties(game_${addon} PROPERTIES
+			OUTPUT_NAME game
+			PREFIX ""
+			SUFFIX ${CMAKE_SHARED_LIBRARY_SUFFIX}
+			)
+	if(isMultiConfig) # like the baseq2 target above
 		set_target_properties(game_${addon} PROPERTIES
-				OUTPUT_NAME game
-				PREFIX ""
-				SUFFIX ${CMAKE_SHARED_LIBRARY_SUFFIX}
+				LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/release/$<CONFIG>/${addon}
+				RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/release/$<CONFIG>/${addon}
+				)
+	else()
+		set_target_properties(game_${addon} PROPERTIES
 				LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/release/${addon}
 				RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/release/${addon}
 				)
-		target_link_libraries(game_${addon} ${yquake2LinkerFlags})
-		if(EMSCRIPTEN)
-			set_target_properties(game_${addon} PROPERTIES SUFFIX ".wasm")
-			target_link_options(game_${addon} PRIVATE -sSIDE_MODULE=1)
-			add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/game-abi-${addon}.stamp
-					COMMAND ${CMAKE_COMMAND} -E env NODE=${CMAKE_CROSSCOMPILING_EMULATOR}
-						${CMAKE_SOURCE_DIR}/scripts/check-game-abi.sh
-						$<TARGET_FILE:game_${addon}> ${yquake2EmGameABI}
-					COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_BINARY_DIR}/game-abi-${addon}.stamp
-					DEPENDS game_${addon} ${yquake2EmGameABI} ${CMAKE_SOURCE_DIR}/scripts/check-game-abi.sh
-					VERBATIM)
-			add_custom_target(check-game-abi-${addon} ALL DEPENDS ${CMAKE_BINARY_DIR}/game-abi-${addon}.stamp)
-		endif()
-	endforeach()
-endif()
+	endif()
+	target_link_libraries(game_${addon} ${yquake2LinkerFlags})
+	if(EMSCRIPTEN)
+		set_target_properties(game_${addon} PROPERTIES SUFFIX ".wasm")
+		target_link_options(game_${addon} PRIVATE -sSIDE_MODULE=1)
+		add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/game-abi-${addon}.stamp
+				COMMAND ${CMAKE_COMMAND} -E env NODE=${CMAKE_CROSSCOMPILING_EMULATOR}
+					${CMAKE_SOURCE_DIR}/scripts/check-game-abi.sh
+					$<TARGET_FILE:game_${addon}> ${yquake2EmGameABI}
+				COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_BINARY_DIR}/game-abi-${addon}.stamp
+				DEPENDS game_${addon} ${yquake2EmGameABI} ${CMAKE_SOURCE_DIR}/scripts/check-game-abi.sh
+				VERBATIM)
+		add_custom_target(check-game-abi-${addon} ALL DEPENDS ${CMAKE_BINARY_DIR}/game-abi-${addon}.stamp)
+	endif()
+endforeach()
 
 if(${GL1_RENDERER})
 

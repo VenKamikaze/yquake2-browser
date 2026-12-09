@@ -111,6 +111,7 @@ const scenarios = {
       const ro = await o.page.textContent('#readout');
       check(/The free demo/.test(ro), `the start screen says what it will play ("${ro.replace(/\s+/g, ' ').trim()}")`);
       check(!s.log.some((u) => /^https?:/.test(u) && !u.startsWith('/')), 'every request went to the page\'s own origin');
+      check(!s.log.some((u) => /\/(ctf|xatrix|rogue)\/game\.wasm/.test(u)), 'a page with the demo only requests no addon game module');
       check(o.errors.length === 0, 'no uncaught page error', o.errors.join(' | '));
       await o.context.close();
     } finally { await s.close(); }
@@ -247,7 +248,8 @@ const scenarios = {
       check(fsl['baseq2/pak0.pak'] === S.sha256(install['Quake2/baseq2/pak0.pak']) && fsl['ctf/pak0.pak'] === S.sha256(install['Quake2/ctf/pak0.pak']), 'the files are in the game\'s data directory, byte for byte');
       const info = await o.page.evaluate(() => ({ maps: Array.from(document.getElementById('hostmap').options).map((x) => x.value), games: Array.from(document.getElementById('hostgame').options).map((x) => x.value) }));
       check(info.maps.includes('base1') && info.maps.includes('q2dm1'), `the lobby reads the uploaded paks' maps (${info.maps.join(',')})`);
-      check(info.games.join() === 'baseq2,ctf', `... and offers ctf, whose game module the build has (${info.games.join(',')})`);
+      const ctfModule = fs.existsSync(path.join(t.BUILD, "ctf", "game.wasm"));
+      check(info.games.join() === (ctfModule ? 'baseq2,ctf' : 'baseq2'), `... and offers ctf only if the build has its game module (${ctfModule ? 'it has' : 'this build has none: NO_ADDONS=1'}: ${info.games.join(',')})`);
       check((await o.page.evaluate(() => typeof window.q2Data.persisted)) === 'boolean', 'the page asked the browser to keep the storage (navigator.storage.persist)');
       // reload: nothing uploaded again
       const before = s.log.length;

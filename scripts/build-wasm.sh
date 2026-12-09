@@ -47,10 +47,15 @@ fi
 # shellcheck source=/dev/null
 source "$DEPS_DIR/env.sh"
 
-addons=()
+# -DYQ2_ADDONS_DIR= with nothing in it also clears a directory an earlier build cached (and the
+# configure step removes release/<addon>/ of every addon that is not built)
+addons=(-DYQ2_ADDONS_DIR=)
 if [ "${NO_ADDONS:-0}" != 1 ]; then
 	# git only, and nothing at all when the pinned checkouts are there
-	DEPS_DIR="$DEPS_DIR" "$root/scripts/fetch-addons.sh"
+	if ! DEPS_DIR="$DEPS_DIR" "$root/scripts/fetch-addons.sh"; then
+		echo "build-wasm.sh: the addon sources could not be fetched (no network?): NO_ADDONS=1 scripts/build-wasm.sh builds without ctf, xatrix and rogue" >&2
+		exit 1
+	fi
 	addons=(-DYQ2_ADDONS_DIR="$DEPS_DIR/addons")
 fi
 

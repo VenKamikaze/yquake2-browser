@@ -1667,18 +1667,28 @@ sequential is safer.
     `patches/addons/<name>-*.patch`. A stamp in the checkout's `.git`
     (commit, hash of the patches, hash of the resulting diff) makes a second
     run do nothing at all (no network, nothing touched, so builds are not
-    redone); another commit, a hand edit or a changed patch is reset to the pin
-    and patched again. Seen: first run, second run (no output but "ready"),
-    a hand-edited source (restored), a checkout at another commit (moved back).
+    redone). Review fix: the stamp covers the whole state of the tree (`git
+    status --porcelain --untracked-files=all`, `git diff HEAD`, the hashes of
+    untracked files), so an untracked file or a staged edit counts too; another
+    commit, any edit or a changed patch is reset to the pin (`reset --hard`,
+    `clean -fd`, ignored build output kept) and patched again. The remote is
+    only changed when its URL differs. `tests/addons/fetch.sh` checks it on a copy: untracked file, staged edit,
+    unstaged edit, ignored output kept, second run touches nothing (the old
+    stamp failed the three repairs).
     `ADDONS_GIT_URL` names a mirror. The fetched trees are never edited by hand.
   - **Patches** (`patches/addons/`, each with a header comment):
-    `xatrix-coop-spawn.patch` and `rogue-coop-spawn.patch`, see co-op below.
-    Nothing else was needed: no addon uses `setjmp`/`longjmp`, and none
-    imports anything outside `scripts/game-abi.txt` (31, 37 and 40 imported
-    functions for ctf, xatrix, rogue; baseq2 has 33).
+    `xatrix-coop-spawn.patch`, `rogue-coop-spawn.patch` (see co-op below) and
+    `xatrix-no-getgameapi-entry.patch`, `rogue-no-getgameapi-entry.patch` (ABI
+    finding below). No addon uses `setjmp`/`longjmp`, and none imports anything
+    outside `scripts/game-abi.txt` (31, 37 and 40 imported functions for ctf,
+    xatrix, rogue; baseq2 has 33).
   - **Browser build.** `CMakeLists.txt`: with `YQ2_ADDONS_DIR` set (the
     `scripts/build-wasm.sh` default: `$DEPS_DIR/addons`, after running
-    `fetch-addons.sh`; `NO_ADDONS=1` skips both) each addon whose sources are
+    `fetch-addons.sh`, with a hint to use `NO_ADDONS=1` when that fails;
+    `NO_ADDONS=1` skips both and passes `-DYQ2_ADDONS_DIR=` so a cached
+    value is cleared, and the configure step deletes `release/<addon>/` of
+    every addon not built, so no stale `game.wasm` is deployed; the targets
+    follow the baseq2 target's multi-config output directories) each addon whose sources are
     there becomes a `game_<name>` MODULE target compiled from
     `file(GLOB_RECURSE src/*.c)` (checked: exactly the files of each addon's
     own Makefile, 26, 52 and 62) with the flags of baseq2 (the global flags:
@@ -1688,15 +1698,20 @@ sequential is safer.
     targets build native `game.so` files (optional: the native build of
     record is the addons' own Makefiles below). The addons compile with a few
     `-Wunused-but-set` warnings of their own (upstream code, not ours).
-  - **One ABI finding.** `xatrix` and `rogue` list `GetGameAPI` in their
-    savegame function tables, so their modules import `GOT.func.GetGameAPI`:
-    the address of a function they export themselves. `check-game-abi.sh`
-    refused it, and so would the engine's pre-load check in `Sys_GetGameAPI`
-    (`web_missing_imports`, found when the page first started rogue). Both now
-    accept a `GOT.func` import of a function the module itself exports (the
-    dynamic linker resolves it from the module: loaded and run in node and in
-    Chromium by `gameload`). A genuinely missing import is still refused
-    (`missing-import.sh`).
+  - **One ABI finding (fixed with patches).** `xatrix` and `rogue` list
+    `GetGameAPI` in their generated savegame function tables, so their modules
+    imported `GOT.func.GetGameAPI`, the address of a function they export
+    themselves; `check-game-abi.sh` and the engine's pre-load check in
+    `Sys_GetGameAPI` (`web_missing_imports`, found when the page first started
+    rogue) refused it. Review fix: instead of allowing a module to import its
+    own functions (an allowance first used, then removed), the patches
+    `patches/addons/{xatrix,rogue}-no-getgameapi-entry.patch` delete that entry
+    from `savegame/tables/gamefunc_list.h` and `gamefunc_decs.h` (baseq2
+    upstream has none; the entry is never an entity callback and saves go by
+    name). No module may import a `GOT.func` of its own now; the check
+    passes on all four modules (31, 37, 40 and 33 imported functions). The
+    engine's lookups in `web_missing_imports` also use own properties only
+    (`constructor` and `toString` are not exports).
   - **Native.** `scripts/build-native.sh --addons` (and `--addons-only`)
     fetches, runs each addon's own `make -C $DEPS_DIR/addons/<name>` and copies
     `game.so` to `release/<name>/game.so`; no warnings from the engine's flags,
@@ -1722,10 +1737,18 @@ sequential is safer.
     **Not verified:** the addons' own maps (retail data), so coop spots that
     really are within 550 units of a start spot in an addon's maps, and
     xship's 2500 limit, only through the unit test's made-up map.
-  - **Page.** `web/page.js` fetches `ctf/game.wasm`, `xatrix/game.wasm`,
-    `rogue/game.wasm` next to the page (a 404, an error or something that is
-    not WebAssembly just means "not offered": a build without addons works as
-    before) into `/q2/<name>/game.wasm` before the data is installed.
+  - **Page.** `web/page.js` fetches `<addon>/game.wasm` next to the page
+    (a 404, an error or something that is not WebAssembly just means "not
+    offered": a build without addons works as before) into
+    `/q2/<name>/game.wasm`, only for an addon directory that has a pak,
+    after the data is installed and again when data is added (a demo-only
+    page requests none of the 1.5 MB; `data.js` and `lobby.js` check it).
+    The lobby's console lines for hosting from a running game use the plain
+    `game "<dir>"` command, not `set game`: the client's disconnect inside
+    `map` puts back the game the page started with (`userGivenGame`,
+    `cvar.c`), which dropped a switch from Quake II to The Reckoning
+    (`lobby.js addon-switch`, found in the review pass). The Host panel's
+    game follows the choice under Play.
     `web/lobby.js` offers a game in "Host an online game" when its game
     directory has a pak and, for an official addon, its module; ctf's one mode
     is "Capture the Flag" (deathmatch 1, coop 0), the others have deathmatch and

@@ -26,7 +26,12 @@ const positional = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const buildDir = path.resolve(positional[0] || path.join(__dirname, '..', '..', 'build-web'));
 const testJs = path.join(buildDir, 'test', 'gameload.js');
 const gamesArg = process.argv.find((a) => a.startsWith('--games='));
-const games = gamesArg ? gamesArg.slice(8).split(',') : ['baseq2', 'ctf', 'xatrix', 'rogue'];
+// default: every module the build has (baseq2 is required; a NO_ADDONS=1 build has no addons, which is said)
+const games = gamesArg ? gamesArg.slice(8).split(',') : ['baseq2', 'ctf', 'xatrix', 'rogue'].filter((g) => {
+  const there = fs.existsSync(path.join(buildDir, 'release', g, 'game.wasm'));
+  if (!there && g !== 'baseq2') { console.log(`gameload: skipping ${g}: no ${g}/game.wasm in this build (NO_ADDONS=1)`); }
+  return there || g === 'baseq2';
+});
 const childArg = process.argv.find((a) => a.startsWith('--node-child='));
 
 function wasmOf(game) {

@@ -143,6 +143,16 @@ main(void)
 	edicts[3].inuse = edicts[4].inuse = edicts[5].inuse = false;
 	expect(1, &edicts[1], "no spot in range: the start spot, and no endless loop");
 
+#ifdef HAVE_XSHIP
+	/* xship's coop spots are far from the start: the range is 2500 there,
+	   so the spot 1000 units away is the first one in range */
+	edicts[3].inuse = edicts[4].inuse = edicts[5].inuse = true;
+	strcpy(level.mapname, "xship");
+	expect(1, &edicts[2], "xship: the range is 2500, the far spot is the first");
+	expect(2, &edicts[3], "xship: second");
+	expect(3, &edicts[4], "xship: third");
+#endif
+
 	if (failures)
 	{
 		printf("coopspawn: FAIL (%d)\n", failures);

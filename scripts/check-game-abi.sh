@@ -58,7 +58,6 @@ try {
 	process.exit(1);
 }
 
-const ownExports = new Set(WebAssembly.Module.exports(mod).map((e) => e.name));
 const missing = [];
 const setjmp = [];
 let functions = 0;
@@ -74,10 +73,8 @@ for (const imp of WebAssembly.Module.imports(mod)) {
 			missing.push(what);
 		}
 	} else if (imp.module === "GOT.func") {
-		// address of a function, it must be exported as well, by the
-		// engine or by the module itself (the addons keep GetGameAPI in
-		// their savegame function table; the loader resolves it)
-		if (!allowed.has(imp.name) && !ownExports.has(imp.name)) {
+		// address of a function, it must be exported as well
+		if (!allowed.has(imp.name)) {
 			missing.push(what);
 		}
 	} else if (imp.module === "env" && runtime.has(imp.name)) {
