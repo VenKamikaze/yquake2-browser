@@ -783,6 +783,113 @@ sequential is safer.
      log); otherwise state that it was not run.
 - **Depends on:** C3. **Risk:** high. **Tier:** advanced — the core of the
   networking design with many interacting states.
+- **Implementation notes (C4, as built):**
+  - Commands: `tests/net/test-relay.sh [--only RE] [--impair SPEC] [--keep]`
+    (cases `no-relay`, `room`, `impaired`, `client`; about 20 s),
+    `tests/net/test-relay-errors.sh [--only RE] [--keep]` (cases `no-relay`,
+    `bad-code`, `no-room`, `room-full`, `unreachable`, `relay-killed`; about
+    45 s). Both need `release/q2ded` and `testdata/`, build the relay
+    (`scripts/build-relay.sh`) and `build/net/q2probe` when missing or
+    stale, start every relay on `127.0.0.1:0`, run `q2ded` as nobody, need
+    UDP 27910 free, and stop everything they started. `client` needs
+    `release/quake2` and `xvfb-run` (skipped, said so, otherwise). The
+    console command `net_status` prints the relay, both rooms, the last
+    failure, the next retry and the counters (the tests read it by rcon).
+  - Files: `src/backends/generic/net_vnet.c` and `header/net_vnet.h` (the
+    driver, the status API `NETV_GetStatus`/`netv_status_t` for C5/C6;
+    `WITH_VNET=no` compiles it to stubs and a room address prints "this
+    build has no vnet support"), the hooks in `common.h` (`NA_VNET` last in
+    the enum; `NET_Frame`, `NET_IsRoomAddress`, `NET_RoomFailed`,
+    `NET_LeaveRoomSoon`, `NET_AddressGone`), `unix/network.c` and
+    `windows/network.c` (the same hooks; Windows reviewed, not built),
+    `frame.c` (`NET_Frame()` after `Cbuf_Execute()` in both
+    `Qcommon_Frame` variants), `menu.c`, `tests/net/q2probe.c`,
+    `tests/net/lib.sh` (adapted from `DL:tests/net/lib.sh`), the two test
+    scripts; `net_vnet.c` added to the Makefile's client and server objects
+    and to CMake's `Backends-Generic-Source`.
+  - Addresses: an `NA_VNET` `netadr_t` keeps the member's 10.0.0.N in
+    `ip[0..3]`, the port in `port`, the room code in `ipx[0..5]` and the
+    context's generation in `scope_id` (0: parsed from a string, "the
+    current room"). Strings: `room:CODE` (the host, 10.0.0.1, port 27910),
+    `room:CODE:PORT`, and `room:CODE/A.B.C.D:PORT` (what `NET_AdrToString`
+    prints, so `status` and `connect` round-trip). The prefix and the code
+    are case-insensitive; the code alphabet is vnet's (no I, O, 0, 1).
+    Comparison is field-wise, generation included, so an address of a
+    room left since never matches a new one.
+  - Contexts: one per netsrc (`NS_SERVER` hosts, `NS_CLIENT` joins),
+    backend `VNET_BACKEND_RELAY_AUTO`; natively the relay host is looked up
+    once per context (`vnet_resolve_host`) and given as a number. Each
+    context gets a random NETF sender id (time, `vnet_time`, address and
+    generation mixed; `randk()` is the same sequence every run) and
+    `NETF_Decode` gets `vnet_time()`. Datagrams from 10.0.0.254/255 are
+    ignored. Sends that return `VNET_EAGAIN`/`EIO`/`ENOTCONN` count as
+    drops; other errors are counted and shown with `developer 1`.
+  - Hosting is decided every frame: wanted while `NET_Config(true)` is in
+    force, a relay is configured, a server runs, and `maxclients` exceeds
+    1 (a listen server) or 0 (`q2ded`); so single player never makes a
+    room, a map change keeps it, `NET_Config(false)` leaves it ("Left room
+    X."). The host socket's port is the `port` cvar. On READY: "Room code:
+    X", "Players join with "connect room:X" (relay R; you are 10.0.0.1, the
+    room takes N members)", the warning when `maxclients` is more than the
+    room takes, and `net_room` (CVAR_NOSET, set with `Cvar_ForceSet`). These
+    lines are flushed to stdout (`q2ded`'s stdout is fully buffered in a
+    pipe; the tests also use `stdbuf -oL`).
+  - A change of `net_relay*` leaves the rooms made with the old settings
+    (each context remembers the settings it was made with; a join started
+    in the same frame as the change, as `q2probe` and `+set ... +connect` do,
+    is kept).
+  - **Deviation: packets sent while joining are held, not dropped.** Up to
+    8 (`NETV_PENDING`) are queued while the joiner's context is CONNECTING
+    and sent on READY; dropping them, as the plan said, cost a 3 s
+    `getchallenge` resend on every join.
+  - **Deviation: a joiner gives up on any failure; only the host retries.**
+    A failed join or a lost room prints "Can't join room X on relay R:
+    reason." or "Lost room X: reason."; `CL_CheckForResend` ends a
+    connect, and `CL_ReadPackets` disconnects a connected client
+    (`NET_RoomFailed`, which also clears the failure, so the next `connect`
+    starts afresh at once). A failure nobody took up that way (packets to
+    the room outside a connect, such as `rcon`) makes a send try a new
+    context at most every 5 s. Retrying a join every 5 s would keep a player
+    on "Connecting" forever for a mistyped code. The host retries after 5 s,
+    doubling to 60 s ("... A new room in N s."); `VNET_EPROTO`, `EINVAL`
+    and `ENOTSUP` stop it ("Rooms are off until the relay setting
+    changes.").
+  - **Hooks the plan did not list:** `cl_network.c` (above, and
+    `CL_Disconnect` calls `NET_LeaveRoomSoon`: the room is left 5 s later
+    unless the client sends to it again, so `reconnect` keeps it), and
+    `sv_main.c` (`SV_CheckTimeouts` drops a player whose room closed:
+    "NAME left: the room closed", instead of a 2-minute timeout).
+  - **Deviation: mixed mode sleeps at most 2 ms.** `NET_Sleep` uses
+    `vnet_wait` when the server has no UDP socket; with both a UDP socket
+    and a host room, `select()` cannot see the room's datagrams, so its
+    timeout is capped at 2 ms while a host context exists. Without a relay
+    nothing changes.
+  - `net_relay_udp` is `CVAR_ARCHIVE` (a native player sets it once);
+    `net_relay`, `net_relay_wt` and `net_relay_certhash` are not (the page
+    sets them, D15). All four are empty by default.
+  - Menus (native, only with `net_relay_udp` set): Join Server has a
+    "room code" field on top (Enter runs `connect "room:CODE"`; a typed
+    `room:` prefix is accepted); Start Network Server shows "room code:
+    CODE" when a room exists, else "room code: on the console after
+    begin". Checked by hand under Xvfb with `xdotool` (typing a code joins
+    the room; begin creates one), not by a committed test.
+  - Quake II itself, under impairment: the client never resends `connect`
+    after a lost `client_connect` (the server would answer "reconnect
+    rejected: too soon"), so the `impaired` case tries the probe up to 3
+    times; it passed on the first try in every run here, also with
+    `loss=10,dup=5,reorder=10`. The server logs a received rcon command
+    whole ("Rcon from ...:" and the text), which is how the tests prove a
+    1304-byte packet from the probe was reassembled; `cvarlist` is padded
+    with 40 cvars from a config in the server's home (the command line
+    takes 50 words) so that its reply is 4 fragmented packets.
+  - Acceptance as run: 1 `test-relay.sh --only no-relay` (UDP 27910, rcon
+    over UDP, `net_status` shows no relay and both rooms off); 2 and 5
+    `--only room`; 3 `--only impaired`; 4 `test-relay-errors.sh`; 6 `--only
+    client` (SDL2 build, `WITH_SDL3=no`, under `xvfb-run`). All passed, as
+    did `scripts/test-native-unit.sh`, `make WITH_VNET=no`, CMake native
+    with ctest, `scripts/build-wasm.sh`, `tests/web/smoke.js`,
+    `tests/web/gameload.js`, `scripts/check-game-abi.sh`,
+    `tests/web/missing-import.sh` and `scripts/run-headless.sh +map demo1`.
 
 ### C5. Browser netplay and hosting from a browser tab (hidden and slow tabs included)
 

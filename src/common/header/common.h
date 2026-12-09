@@ -553,7 +553,8 @@ typedef enum
 	NA_IPX,
 	NA_BROADCAST_IPX,
 	NA_IP6,
-	NA_MULTICAST6
+	NA_MULTICAST6,
+	NA_VNET         /* a member of a vnet relay room, see net_vnet.h */
 } netadrtype_t;
 
 typedef enum {NS_CLIENT, NS_SERVER} netsrc_t;
@@ -583,6 +584,14 @@ qboolean NET_IsLocalAddress(netadr_t adr);
 char *NET_AdrToString(netadr_t a);
 qboolean NET_StringToAdr(const char *s, netadr_t *a);
 void NET_Sleep(int msec);
+
+/* vnet relay rooms (src/backends/generic/net_vnet.c) */
+void NET_Frame(void);                       /* once per frame, in every state */
+qboolean NET_IsRoomAddress(const char *s);  /* "room:..." */
+qboolean NET_RoomFailed(const char *servername); /* the client's room failed (said
+                                               on the console): end the connect */
+void NET_LeaveRoomSoon(void);               /* the client is done with its room */
+qboolean NET_AddressGone(netadr_t adr);     /* that player's room is closed */
 
 /*=================================================================== */
 

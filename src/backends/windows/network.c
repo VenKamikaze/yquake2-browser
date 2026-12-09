@@ -31,6 +31,7 @@
 #include <ws2tcpip.h>
 #include <wsipx.h>
 #include "../../common/header/common.h"
+#include "../generic/header/net_vnet.h"
 
 #define MAX_LOOPBACK 4
 #define QUAKE2MCAST "ff12::666"
@@ -144,8 +145,9 @@ NetadrToSockadr(netadr_t *a, struct sockaddr_storage *s)
 		case NA_LOOPBACK:
 		case NA_IPX:
 		case NA_BROADCAST_IPX:
+		case NA_VNET:
 			/* no handling of NA_LOOPBACK,
-			   NA_IPX, NA_BROADCAST_IPX */
+			   NA_IPX, NA_BROADCAST_IPX, NA_VNET */
 			break;
 	}
 }
@@ -196,6 +198,11 @@ NET_CompareAdr(netadr_t a, netadr_t b)
 		return true;
 	}
 
+	if (a.type == NA_VNET)
+	{
+		return NETV_CompareAdr(a, b, true);
+	}
+
 	if (a.type == NA_IP)
 	{
 		if ((a.ip[0] == b.ip[0]) && (a.ip[1] == b.ip[1]) &&
@@ -241,6 +248,11 @@ NET_CompareBaseAdr(netadr_t a, netadr_t b)
 	if (a.type == NA_LOOPBACK)
 	{
 		return true;
+	}
+
+	if (a.type == NA_VNET)
+	{
+		return NETV_CompareAdr(a, b, false);
 	}
 
 	if (a.type == NA_IP)
@@ -369,6 +381,11 @@ NET_AdrToString(netadr_t a)
 	static char s[64];
 	const char *base;
 
+	if (a.type == NA_VNET)
+	{
+		return NETV_AdrToString(a);
+	}
+
 	base = NET_BaseAdrToString(a);
 	Com_sprintf(s, sizeof(s), "[%s]:%d", base, ntohs(a.port));
 
@@ -474,6 +491,12 @@ NET_StringToAdr(const char *s, netadr_t *a)
 		return true;
 	}
 
+	/* a vnet relay room: room:CODE */
+	if (NET_IsRoomAddress(s))
+	{
+		return NETV_StringToAdr(s, a);
+	}
+
 	if (!NET_StringToSockaddr(s, &sadr))
 	{
 		return false;
@@ -548,6 +571,11 @@ NET_GetPacket(netsrc_t sock, netadr_t *net_from, sizebuf_t *net_message)
 	int err;
 
 	if (NET_GetLoopPacket(sock, net_from, net_message))
+	{
+		return true;
+	}
+
+	if (NETV_GetPacket(sock, net_from, net_message))
 	{
 		return true;
 	}
@@ -638,6 +666,9 @@ NET_SendPacket(netsrc_t sock, int length, void *data, netadr_t to)
 			NET_SendLoopPacket(sock, length, data, to);
 			return;
 			break;
+		case NA_VNET:
+			NETV_SendPacket(sock, length, data, to);
+			return;
 		case NA_BROADCAST:
 		case NA_IP:
 			net_socket = ip_sockets[sock];
@@ -1199,6 +1230,9 @@ NET_Config(qboolean multiplayer)
 				ipx_sockets[i] = 0;
 			}
 		}
+
+		/* and leave any relay room */
+		NETV_Config(false);
 	}
 	else
 	{
@@ -1212,6 +1246,8 @@ NET_Config(qboolean multiplayer)
 		{
 			NET_OpenIPX();
 		}
+
+		NETV_Config(true);
 	}
 }
 
@@ -1231,6 +1267,17 @@ NET_Sleep(int msec)
 	{
 		return; /* we're not a server, just run full speed */
 	}
+
+	if (!ip_sockets[NS_SERVER] && !ip6_sockets[NS_SERVER] &&
+		!ipx_sockets[NS_SERVER])
+	{
+		/* no socket for select(): a relay room may be the way in */
+		NETV_Sleep(msec);
+		return;
+	}
+
+	/* select() can't see a relay room's datagrams: wait less */
+	msec = NETV_LimitSleep(msec);
 
 	FD_ZERO(&fdset);
 	i = 0;
@@ -1285,6 +1332,8 @@ NET_Init(void)
 	noipx = Cvar_Get("noipx", "0", CVAR_NOSET);
 
 	net_shownet = Cvar_Get("net_shownet", "0", 0);
+
+	NETV_Init();
 }
 
 void

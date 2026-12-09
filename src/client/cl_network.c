@@ -161,6 +161,15 @@ CL_CheckForResend(void)
 		return;
 	}
 
+	/* a relay room that can't be joined (vnet): the reason
+	   is on the console, there's nothing to resend */
+	if (NET_RoomFailed(cls.servername))
+	{
+		cls.state = ca_disconnected;
+		cls.connect_time = 0;
+		return;
+	}
+
 	if (cls.realtime - cls.connect_time < 3000)
 	{
 		return;
@@ -353,6 +362,9 @@ CL_Disconnect(void)
 #endif
 
 	cls.state = ca_disconnected;
+
+	/* a relay room joined for this server (vnet) is left soon */
+	NET_LeaveRoomSoon();
 
 	snd_is_underwater = false;
 
@@ -760,6 +772,14 @@ CL_ReadPackets(void)
 		}
 
 		CL_ParseServerMessage();
+	}
+
+	/* the relay room of this connection closed (vnet): nothing
+	   comes any more, the reason is on the console */
+	if ((cls.state >= ca_connected) && NET_RoomFailed(cls.servername))
+	{
+		CL_Disconnect();
+		return;
 	}
 
 	/* check timeout */

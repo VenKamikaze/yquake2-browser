@@ -784,6 +784,9 @@ Qcommon_Frame(int usec)
 
 	Cbuf_Execute();
 
+	// Relay rooms (vnet): pumped in every state.
+	NET_Frame();
+
 
 	if (host_speeds->value)
 	{
@@ -914,6 +917,9 @@ Qcommon_Frame(int usec)
 	} while (s);
 
 	Cbuf_Execute();
+
+	// Relay rooms (vnet): pumped in every state.
+	NET_Frame();
 
 
 	// Run the serverframe.

@@ -297,6 +297,16 @@ SV_CheckTimeouts(void)
 			continue;
 		}
 
+		/* a player whose relay room closed (vnet) can't come back */
+		if (((cl->state == cs_connected) || (cl->state == cs_spawned)) &&
+			NET_AddressGone(cl->netchan.remote_address))
+		{
+			SV_BroadcastPrintf(PRINT_HIGH, "%s left: the room closed\n", cl->name);
+			SV_DropClient(cl);
+			cl->state = cs_free; /* don't bother with zombie state */
+			continue;
+		}
+
 		if (((cl->state == cs_connected) || (cl->state == cs_spawned)) &&
 			(cl->lastmessage < droppoint))
 		{

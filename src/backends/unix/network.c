@@ -25,6 +25,7 @@
  */
 
 #include "../../common/header/common.h"
+#include "../generic/header/net_vnet.h"
 
 #include <unistd.h>
 #include <sys/socket.h>
@@ -148,6 +149,7 @@ NetadrToSockadr(netadr_t *a, struct sockaddr_storage *s)
 		case NA_LOOPBACK:
 		case NA_IPX:
 		case NA_BROADCAST_IPX:
+		case NA_VNET:
 			break;
 	}
 }
@@ -187,6 +189,7 @@ SockadrToNetadr(struct sockaddr_storage *s, netadr_t *a)
 void
 NET_Init()
 {
+	NETV_Init();
 }
 
 qboolean
@@ -200,6 +203,11 @@ NET_CompareAdr(netadr_t a, netadr_t b)
 	if (a.type == NA_LOOPBACK)
 	{
 		return true;
+	}
+
+	if (a.type == NA_VNET)
+	{
+		return NETV_CompareAdr(a, b, true);
 	}
 
 	if (a.type == NA_IP)
@@ -236,6 +244,11 @@ NET_CompareBaseAdr(netadr_t a, netadr_t b)
 	if (a.type == NA_LOOPBACK)
 	{
 		return true;
+	}
+
+	if (a.type == NA_VNET)
+	{
+		return NETV_CompareAdr(a, b, false);
 	}
 
 	if (a.type == NA_IP)
@@ -363,6 +376,11 @@ NET_AdrToString(netadr_t a)
 	static char s[64];
 	const char *base;
 
+	if (a.type == NA_VNET)
+	{
+		return NETV_AdrToString(a);
+	}
+
 	base = NET_BaseAdrToString(a);
 	Com_sprintf(s, sizeof(s), "[%s]:%d", base, ntohs(a.port));
 
@@ -454,6 +472,12 @@ NET_StringToAdr(const char *s, netadr_t *a)
 		return true;
 	}
 
+	/* a vnet relay room: room:CODE */
+	if (NET_IsRoomAddress(s))
+	{
+		return NETV_StringToAdr(s, a);
+	}
+
 	if (!NET_StringToSockaddr(s, &sadr))
 	{
 		return false;
@@ -527,6 +551,11 @@ NET_GetPacket(netsrc_t sock, netadr_t *net_from, sizebuf_t *net_message)
 		return true;
 	}
 
+	if (NETV_GetPacket(sock, net_from, net_message))
+	{
+		return true;
+	}
+
 	for (protocol = 0; protocol < 3; protocol++)
 	{
 		if (protocol == 0)
@@ -594,6 +623,10 @@ NET_SendPacket(netsrc_t sock, int length, void *data, netadr_t to)
 			NET_SendLoopPacket(sock, length, data, to);
 			return;
 			break;
+
+		case NA_VNET:
+			NETV_SendPacket(sock, length, data, to);
+			return;
 
 		case NA_BROADCAST:
 		case NA_IP:
@@ -798,11 +831,15 @@ NET_Config(qboolean multiplayer)
 				ipx_sockets[i] = 0;
 			}
 		}
+
+		/* and leave any relay room */
+		NETV_Config(false);
 	}
 	else
 	{
 		/* open sockets */
 		NET_OpenIP();
+		NETV_Config(true);
 	}
 }
 
@@ -1005,8 +1042,17 @@ NET_Sleep(int msec)
 	if ((!ip_sockets[NS_SERVER] &&
 		 !ip6_sockets[NS_SERVER]) || (dedicated && !dedicated->value))
 	{
+		if (!dedicated || dedicated->value)
+		{
+			/* no UDP socket: a relay room may be the way in */
+			NETV_Sleep(msec);
+		}
+
 		return; /* we're not a server, just run full speed */
 	}
+
+	/* select() can't see a relay room's datagrams: wait less */
+	msec = NETV_LimitSleep(msec);
 
 	FD_ZERO(&fdset);
 

@@ -376,6 +376,7 @@ endif()
 set(Backends-Generic-Source
 	${BACKENDS_SRC_DIR}/generic/misc.c
 	${BACKENDS_SRC_DIR}/generic/net_frag.c
+	${BACKENDS_SRC_DIR}/generic/net_vnet.c
 	)
 
 set(Backends-Unix-Source

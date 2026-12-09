@@ -1011,6 +1011,7 @@ GAME_OBJS_ = \
 CLIENT_OBJS_ := \
 	src/backends/generic/misc.o \
 	src/backends/generic/net_frag.o \
+	src/backends/generic/net_vnet.o \
 	src/client/cl_cin.o \
 	src/client/cl_image.o \
 	src/client/cl_console.o \
@@ -1229,6 +1230,7 @@ endif
 SERVER_OBJS_ := \
 	src/backends/generic/misc.o \
 	src/backends/generic/net_frag.o \
+	src/backends/generic/net_vnet.o \
 	src/common/argproc.o \
 	src/common/clientserver.o \
 	src/common/collision.o \

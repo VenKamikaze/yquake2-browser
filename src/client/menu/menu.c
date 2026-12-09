@@ -4144,6 +4144,7 @@ static menuseparator_s s_joinserver_server_title;
 static menuaction_s s_joinserver_search_action;
 static menuaction_s s_joinserver_address_book_action;
 static menuaction_s s_joinserver_server_actions[MAX_LOCAL_SERVERS];
+static menufield_s s_joinserver_room_field;
 
 int m_num_servers;
 #define NO_SERVER_STRING "<no server>"
@@ -4221,6 +4222,41 @@ AddressBookFunc(void *self)
 	M_Menu_AddressBook_f();
 }
 
+/* A relay for rooms is configured (natively net_relay_udp, see
+   net_vnet.c): the menus offer room codes. */
+static qboolean
+M_RelayConfigured(void)
+{
+	return Cvar_VariableString("net_relay_udp")[0] != '\0';
+}
+
+static void
+JoinRoomFunc(void *self)
+{
+	char buffer[128];
+	const char *code = s_joinserver_room_field.buffer;
+
+	while (*code == ' ')
+	{
+		code++;
+	}
+
+	if (!Q_strncasecmp(code, "room:", 5))
+	{
+		code += 5;
+	}
+
+	if (!*code)
+	{
+		return;
+	}
+
+	/* NET_StringToAdr reports a bad code on the console */
+	Com_sprintf(buffer, sizeof(buffer), "connect \"room:%s\"\n", code);
+	Cbuf_AddText(buffer);
+	M_ForceMenuOff();
+}
+
 static void
 SearchLocalGames(void)
 {
@@ -4258,30 +4294,46 @@ static void
 JoinServer_MenuInit(void)
 {
 	int i;
+	int top = 0;
+	qboolean rooms = M_RelayConfigured();
 	float scale = SCR_GetMenuScale();
 
 	s_joinserver_menu.x = (int)(viddef.width * 0.50f) - 120 * scale;
 	s_joinserver_menu.nitems = 0;
 	s_joinserver_menu.banner = "m_banner_join_server";
 
+	if (rooms)
+	{
+		/* a relay is configured: join a room by its code */
+		s_joinserver_room_field.generic.type = MTYPE_FIELD;
+		s_joinserver_room_field.generic.name = "room code";
+		s_joinserver_room_field.generic.flags = 0;
+		s_joinserver_room_field.generic.x = 0;
+		s_joinserver_room_field.generic.y = 0;
+		s_joinserver_room_field.generic.callback = JoinRoomFunc;
+		s_joinserver_room_field.generic.statusbar = "type the room code, then press enter";
+		Field_InitState(&s_joinserver_room_field, "", 16, 8);
+		top = 24;
+	}
+
 	s_joinserver_address_book_action.generic.type = MTYPE_ACTION;
 	s_joinserver_address_book_action.generic.name = "address book";
 	s_joinserver_address_book_action.generic.flags = QMF_LEFT_JUSTIFY;
 	s_joinserver_address_book_action.generic.x = 0;
-	s_joinserver_address_book_action.generic.y = 0;
+	s_joinserver_address_book_action.generic.y = top;
 	s_joinserver_address_book_action.generic.callback = AddressBookFunc;
 
 	s_joinserver_search_action.generic.type = MTYPE_ACTION;
 	s_joinserver_search_action.generic.name = "refresh server list";
 	s_joinserver_search_action.generic.flags = QMF_LEFT_JUSTIFY;
 	s_joinserver_search_action.generic.x = 0;
-	s_joinserver_search_action.generic.y = 10;
+	s_joinserver_search_action.generic.y = top + 10;
 	s_joinserver_search_action.generic.callback = SearchLocalGamesFunc;
 	s_joinserver_search_action.generic.statusbar = "search for servers";
 
 	s_joinserver_server_title.generic.type = MTYPE_SEPARATOR;
 	s_joinserver_server_title.generic.name = "connect to...";
-	s_joinserver_server_title.generic.y = 30;
+	s_joinserver_server_title.generic.y = top + 30;
 	s_joinserver_server_title.generic.x = 80 * scale;
 
 	for (i = 0; i < MAX_LOCAL_SERVERS; i++)
@@ -4290,10 +4342,15 @@ JoinServer_MenuInit(void)
 		s_joinserver_server_actions[i].generic.name = local_server_names[i];
 		s_joinserver_server_actions[i].generic.flags = QMF_LEFT_JUSTIFY;
 		s_joinserver_server_actions[i].generic.x = 0;
-		s_joinserver_server_actions[i].generic.y = 40 + i * 10;
+		s_joinserver_server_actions[i].generic.y = top + 40 + i * 10;
 		s_joinserver_server_actions[i].generic.callback = JoinServerFunc;
 		s_joinserver_server_actions[i].generic.statusbar =
 			local_server_netadr_strings[i];
+	}
+
+	if (rooms)
+	{
+		Menu_AddItem(&s_joinserver_menu, &s_joinserver_room_field);
 	}
 
 	Menu_AddItem(&s_joinserver_menu, &s_joinserver_address_book_action);
@@ -4328,6 +4385,8 @@ static menuframework_s s_startserver_menu;
 static strlist_t maplist;
 
 static menuaction_s s_startserver_start_action;
+static menuseparator_s s_startserver_room_text;
+static char s_startserver_room_string[64];
 static menuaction_s s_startserver_dmoptions_action;
 static menufield_s s_timelimit_field;
 static menufield_s s_fraglimit_field;
@@ -4732,6 +4791,27 @@ StartServer_MenuInit(void)
 	s_startserver_start_action.generic.y = y;
 	s_startserver_start_action.generic.callback = StartServerActionFunc;
 
+	if (M_RelayConfigured())
+	{
+		/* the server makes a relay room; players join with its code */
+		if (Cvar_VariableString("net_room")[0])
+		{
+			Com_sprintf(s_startserver_room_string, sizeof(s_startserver_room_string),
+					"room code: %s", Cvar_VariableString("net_room"));
+		}
+		else
+		{
+			Q_strlcpy(s_startserver_room_string, "room code: on the console after begin",
+					sizeof(s_startserver_room_string));
+		}
+
+		y += 20;
+		s_startserver_room_text.generic.type = MTYPE_SEPARATOR;
+		s_startserver_room_text.generic.name = s_startserver_room_string;
+		s_startserver_room_text.generic.x = (int)strlen(s_startserver_room_string) * 4 * scale;
+		s_startserver_room_text.generic.y = y;
+	}
+
 	Menu_AddItem(&s_startserver_menu, &s_startmap_list);
 
 	if (M_IsGame("ctf"))
@@ -4749,6 +4829,11 @@ StartServer_MenuInit(void)
 	Menu_AddItem(&s_startserver_menu, &s_hostname_field);
 	Menu_AddItem(&s_startserver_menu, &s_startserver_dmoptions_action);
 	Menu_AddItem(&s_startserver_menu, &s_startserver_start_action);
+
+	if (M_RelayConfigured())
+	{
+		Menu_AddItem(&s_startserver_menu, &s_startserver_room_text);
+	}
 
 	Menu_Center(&s_startserver_menu);
 
