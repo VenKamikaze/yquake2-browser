@@ -11,18 +11,51 @@
 <body>
 <main id="stage">
   <canvas id="canvas" width="640" height="480" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
-  <div id="overlay" role="status">
+  <div id="overlay">
     <h1>Yamagi Quake II</h1>
     <progress id="progress" max="100" value="0" hidden></progress>
-    <p id="status">Loading...</p>
+    <p id="status" role="status" aria-live="polite">Loading...</p>
     <button id="start" type="button" hidden>Click to start</button>
+    <a id="plainlink" class="button" href="?" hidden>Play on your own instead</a>
+    <div id="online" hidden>
+      <p class="onlinerow"><label>Your name <input id="playername" type="text" maxlength="15" autocomplete="off" spellcheck="false" placeholder="Player"></label></p>
+      <fieldset id="hostbox">
+        <legend>Host an online game</legend>
+        <label>Game <select id="hostgame"></select></label>
+        <label>Mode <select id="hostmode"><option value="dm" selected>Deathmatch</option><option value="coop">Co-op</option></select></label>
+        <label>Map <select id="hostmap"></select></label>
+        <label>Players <select id="hostmax"></select></label>
+        <button id="hostbtn" type="button">Host an online game</button>
+      </fieldset>
+      <fieldset id="joinbox">
+        <legend>Join a game</legend>
+        <input id="codefield" type="text" autocomplete="off" spellcheck="false" autocapitalize="characters" maxlength="300" placeholder="Room code or invite link" aria-label="Room code or invite link">
+        <button id="joinbtn" type="button">Join with a code</button>
+      </fieldset>
+    </div>
+    <p id="onlinemsg" hidden role="alert"></p>
+    <button id="backtogame" type="button" hidden>Back to the game</button>
     <button id="reload" type="button" hidden>Reload the page</button>
   </div>
 </main>
-<p id="net" role="status" aria-live="polite" hidden></p>
+<section id="room" hidden aria-label="Online game">
+  <p><span id="roomrole"></span> Room code <strong id="roomcode"></strong>
+    <button id="copylink" type="button">Copy invite link</button> <span id="copystate" role="status"></span>
+    <button id="leavebtn" type="button">Leave game</button></p>
+  <p id="invitebox"><label>Invite link <input id="roomlink" type="text" readonly></label></p>
+  <p><span id="roomcount"></span> <span id="roomnames"></span></p>
+  <p id="roomgame"></p>
+  <p id="roomhint" hidden>The game has the mouse: press Escape to use these buttons.</p>
+</section>
+<div id="netrow">
+  <p id="netsay" hidden role="alert"></p>
+  <p id="net" role="status" aria-live="polite" hidden></p>
+  <button id="onlinegame" type="button" hidden>Host or join an online game</button>
+</div>
 <p id="help" hidden>Click the picture to capture the mouse. Escape opens the menu, the key left of 1 the console.</p>
 <p id="testinfo" hidden></p>
 <script src="config.js"></script>
+<script src="lobby.js"></script>
 <script src="page.js"></script>
 </body>
 </html>

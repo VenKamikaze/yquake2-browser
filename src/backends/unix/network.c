@@ -481,7 +481,7 @@ NET_StringToAdr(const char *s, netadr_t *a)
 #ifdef __EMSCRIPTEN__
 	/* A browser has no UDP: other machines are only reachable in a
 	   relay room. (Emscripten would make up an address for any name.) */
-	Com_Printf("Can't reach %s: in a browser other games are reached through relay rooms only (room:CODE)\n", s);
+	Com_Printf("Can't reach %s: in a browser other games are reached through relay rooms only: give the room code (6 letters and digits, such as K7M2QX)\n", s);
 	return false;
 #endif
 

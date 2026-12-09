@@ -909,6 +909,10 @@ CL_ParseServerData(void)
 	}
 	else if (i != PROTOCOL_VERSION)
 	{
+#ifdef __EMSCRIPTEN__
+		Sys_WebNetNote(va("a different game version: the host speaks protocol %i, this game %i",
+					i, PROTOCOL_VERSION));
+#endif
 		Com_Error(ERR_DROP, "Server returned version %i, not %i",
 				i, PROTOCOL_VERSION);
 		return;
@@ -920,6 +924,17 @@ CL_ParseServerData(void)
 	/* game directory */
 	str = MSG_ReadString(&net_message);
 	Q_strlcpy(cl.gamedir, str, sizeof(cl.gamedir));
+
+#ifdef __EMSCRIPTEN__
+	/* The host's game needs data this page doesn't have: game data
+	   is never sent between players (paks are never downloaded), so
+	   the player must add it first. */
+	if (Sys_WebGameDataMissing(str))
+	{
+		Com_Error(ERR_DROP, "The host plays %s: this page has no game data for it", str);
+		return;
+	}
+#endif
 
 	/* set gamedir */
 	if ((*str && (!fs_gamedirvar->string || !*fs_gamedirvar->string ||
@@ -1372,7 +1387,7 @@ CL_ParseServerMessage(void)
 
 			case svc_disconnect:
 #ifdef __EMSCRIPTEN__
-				Sys_WebNetNote("the host ended the game or dropped this player");
+				Sys_WebNetDisconnected();
 #endif
 				Com_Error(ERR_DISCONNECT, "Server disconnected\n");
 				return;
@@ -1405,7 +1420,11 @@ CL_ParseServerMessage(void)
 					con.ormask = 128;
 				}
 
-				Com_Printf("%s", MSG_ReadString(&net_message));
+				s = MSG_ReadString(&net_message);
+				Com_Printf("%s", s);
+#ifdef __EMSCRIPTEN__
+				Sys_WebNetPrint(s);
+#endif
 				con.ormask = 0;
 				break;
 

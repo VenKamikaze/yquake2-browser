@@ -4222,12 +4222,17 @@ AddressBookFunc(void *self)
 	M_Menu_AddressBook_f();
 }
 
-/* A relay for rooms is configured (natively net_relay_udp, see
-   net_vnet.c): the menus offer room codes. */
+/* A relay for rooms is configured (natively net_relay_udp, in the
+   browser the page's relay, which net_relay shows; see net_vnet.c):
+   the menus offer room codes. */
 static qboolean
 M_RelayConfigured(void)
 {
+#ifdef __EMSCRIPTEN__
+	return Cvar_VariableString("net_relay")[0] != '\0';
+#else
 	return Cvar_VariableString("net_relay_udp")[0] != '\0';
+#endif
 }
 
 static void
@@ -4290,6 +4295,52 @@ SearchLocalGamesFunc(void *self)
 	SearchLocalGames();
 }
 
+#ifdef __EMSCRIPTEN__
+static menuseparator_s s_joinserver_note[2];
+
+/* The browser: other games are only in relay rooms, which no search
+   finds (a relay has no list of rooms), so the menu is the room code
+   field alone; without a relay it says that there are no online
+   games. */
+static void
+JoinServer_WebMenuInit(void)
+{
+	float scale = SCR_GetMenuScale();
+
+	s_joinserver_menu.x = (int)(viddef.width * 0.50f) - 120 * scale;
+	s_joinserver_menu.nitems = 0;
+	s_joinserver_menu.banner = "m_banner_join_server";
+
+	if (M_RelayConfigured())
+	{
+		s_joinserver_room_field.generic.type = MTYPE_FIELD;
+		s_joinserver_room_field.generic.name = "room code";
+		s_joinserver_room_field.generic.flags = 0;
+		s_joinserver_room_field.generic.x = 0;
+		s_joinserver_room_field.generic.y = 0;
+		s_joinserver_room_field.generic.callback = JoinRoomFunc;
+		s_joinserver_room_field.generic.statusbar = "type the host's room code, then press enter";
+		Field_InitState(&s_joinserver_room_field, "", 16, 8);
+		Menu_AddItem(&s_joinserver_menu, &s_joinserver_room_field);
+	}
+	else
+	{
+		s_joinserver_note[0].generic.type = MTYPE_SEPARATOR;
+		s_joinserver_note[0].generic.name = "this page offers no online games:";
+		s_joinserver_note[0].generic.x = (int)strlen(s_joinserver_note[0].generic.name) * 4 * scale;
+		s_joinserver_note[0].generic.y = 0;
+		s_joinserver_note[1].generic.type = MTYPE_SEPARATOR;
+		s_joinserver_note[1].generic.name = "it has no relay (web/config.js)";
+		s_joinserver_note[1].generic.x = (int)strlen(s_joinserver_note[1].generic.name) * 4 * scale;
+		s_joinserver_note[1].generic.y = 10;
+		Menu_AddItem(&s_joinserver_menu, &s_joinserver_note[0]);
+		Menu_AddItem(&s_joinserver_menu, &s_joinserver_note[1]);
+	}
+
+	Menu_Center(&s_joinserver_menu);
+}
+#endif
+
 static void
 JoinServer_MenuInit(void)
 {
@@ -4297,6 +4348,11 @@ JoinServer_MenuInit(void)
 	int top = 0;
 	qboolean rooms = M_RelayConfigured();
 	float scale = SCR_GetMenuScale();
+
+#ifdef __EMSCRIPTEN__
+	JoinServer_WebMenuInit();
+	return;
+#endif
 
 	s_joinserver_menu.x = (int)(viddef.width * 0.50f) - 120 * scale;
 	s_joinserver_menu.nitems = 0;
@@ -4791,18 +4847,44 @@ StartServer_MenuInit(void)
 	s_startserver_start_action.generic.y = y;
 	s_startserver_start_action.generic.callback = StartServerActionFunc;
 
+#ifdef __EMSCRIPTEN__
+	if (!M_RelayConfigured())
+	{
+		/* no relay: a listen server nobody else can reach */
+		Q_strlcpy(s_startserver_room_string, "no relay: nobody else can join",
+				sizeof(s_startserver_room_string));
+		y += 20;
+		s_startserver_room_text.generic.type = MTYPE_SEPARATOR;
+		s_startserver_room_text.generic.name = s_startserver_room_string;
+		s_startserver_room_text.generic.x = (int)strlen(s_startserver_room_string) * 4 * scale;
+		s_startserver_room_text.generic.y = y;
+	}
+	else
+#endif
 	if (M_RelayConfigured())
 	{
-		/* the server makes a relay room; players join with its code */
-		if (Cvar_VariableString("net_room")[0])
+		/* the server makes a relay room; players join with its code
+		   (in the browser it's shown once the host's own player is in
+		   the game, as the page does: a player joining while the
+		   host still loads can overflow the host's reliable buffer) */
+		if (Cvar_VariableString("net_room")[0]
+#ifdef __EMSCRIPTEN__
+			&& (cls.state == ca_active) && !strcmp(cls.servername, "localhost")
+#endif
+			)
 		{
 			Com_sprintf(s_startserver_room_string, sizeof(s_startserver_room_string),
 					"room code: %s", Cvar_VariableString("net_room"));
 		}
 		else
 		{
+#ifdef __EMSCRIPTEN__
+			Q_strlcpy(s_startserver_room_string, "room code: shown once you're in the game",
+					sizeof(s_startserver_room_string));
+#else
 			Q_strlcpy(s_startserver_room_string, "room code: on the console after begin",
 					sizeof(s_startserver_room_string));
+#endif
 		}
 
 		y += 20;
@@ -4830,10 +4912,14 @@ StartServer_MenuInit(void)
 	Menu_AddItem(&s_startserver_menu, &s_startserver_dmoptions_action);
 	Menu_AddItem(&s_startserver_menu, &s_startserver_start_action);
 
+#ifdef __EMSCRIPTEN__
+	Menu_AddItem(&s_startserver_menu, &s_startserver_room_text);
+#else
 	if (M_RelayConfigured())
 	{
 		Menu_AddItem(&s_startserver_menu, &s_startserver_room_text);
 	}
+#endif
 
 	Menu_Center(&s_startserver_menu);
 

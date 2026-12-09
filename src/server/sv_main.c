@@ -420,6 +420,37 @@ SV_WebFrameNum(int *clients)
 
 	return sv.framenum;
 }
+
+/* For the page's room panel (backends/emscripten/web.c): the names of
+   the players connected or in the game, one per line, and in *max the
+   most the server takes; -1 without a running game. */
+int
+SV_WebPlayers(char *names, size_t size, int *max)
+{
+	int i, n = 0;
+
+	names[0] = '\0';
+	*max = 0;
+
+	if (!svs.initialized || (sv.state != ss_game))
+	{
+		return -1;
+	}
+
+	*max = (int)maxclients->value;
+
+	for (i = 0; i < maxclients->value; i++)
+	{
+		if (svs.clients[i].state >= cs_connected)
+		{
+			Q_strlcat(names, svs.clients[i].name, size);
+			Q_strlcat(names, "\n", size);
+			n++;
+		}
+	}
+
+	return n;
+}
 #endif
 
 void

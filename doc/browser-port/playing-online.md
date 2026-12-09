@@ -1,0 +1,105 @@
+# Playing online
+
+How to host and join an online game of Yamagi Quake II in a browser and with
+the native game, and what each failure message means. A page offers online
+play only when its `web/config.js` names a relay (its `relay` entry); nothing
+in a link can set or change the relay.
+
+Adapted from doomlegacy-browser doco/browser/playing-online.md.
+
+## Hosting
+
+1. Open the page and wait for "Click to start". With a relay, the start
+   screen has **Your name** (what the others see; this browser keeps it) and
+   **Host an online game** with its choices:
+   - **Game**: the game directories that have data on this page (`baseq2`,
+     and an addon such as The Reckoning only when its data is there);
+   - **Mode**: deathmatch or co-op;
+   - **Map**: the maps in that game's data, no others;
+   - **Players**: at most 8 in deathmatch (the relay's room size), 4 in
+     co-op (the game's own limit).
+2. Press **Host** (Tab to it and Enter works too). The game starts and you
+   play at once; others join while you play.
+3. Once your own player is in the game, the **room panel** under the picture
+   shows the **room code** (six letters and digits, such as `K7M2QX`), the
+   **invite link** with **Copy invite link**, who is in the game ("Players:
+   2 of 8: Max, Ned"), and the map and mode. The game prints the code on its
+   console and shows it in the middle of the screen as well. Before that the
+   line under the picture says the code shows once your game has loaded.
+4. **Leave game** ends the game and brings back the start screen, where you
+   can host or join another game without reloading. The others are told the
+   host ended the game.
+
+A link to host: `https://SITE/?host` (the start button then says "Click to
+host a game"). A page never starts by itself: the browser lets a page play
+sound only after a click. You may switch to another tab right after
+clicking: the game still makes the room and gets you in.
+
+While the game has the mouse, press **Esc** to use the page's buttons.
+
+## Joining
+
+- **From an invite link** (`https://SITE/?join=K7M2QX`): the start button
+  says "Click to join room K7M2QX". Click it. A link with a wrong code
+  starts nothing and says why.
+- **From the start screen**: type the code into **Room code**, or paste the
+  whole invite link there, and press Enter or **Join**. Upper or lower case
+  does not matter. A code is six of the letters A to Z (no I or O) and the
+  digits 2 to 9.
+- **From the game's menu**: Esc, Multiplayer, **Join Network Server**: a
+  "room code" field (in place of the server list, which a browser can never
+  fill), type the code, Enter.
+- **From the console** (the key under Esc): `connect K7M2QX` (or
+  `connect room:K7M2QX`). `disconnect` leaves.
+- **Hosting from the game's menu**: Multiplayer, **Start Network Server**:
+  pick the map, the mode and the player limit as usual. The menu shows the
+  room code once you are in the game (Esc, back to it); without a relay it
+  says nobody else can join.
+
+## With the native game
+
+Native players use the same rooms through the relay's UDP address (ask
+whoever runs the relay; here `relay.example.org:7777`):
+
+```bash
+quake2 +set net_relay_udp relay.example.org:7777 +set maxclients 8 +set deathmatch 1 +map q2dm1   # host: the room code is printed
+q2ded  +set net_relay_udp relay.example.org:7777 +set maxclients 8 +set deathmatch 1 +map q2dm1   # a dedicated host
+quake2 +set net_relay_udp relay.example.org:7777 +connect room:K7M2QX                              # join
+```
+
+A native game needs `room:` before the code; the browser takes the bare code
+too. A dedicated server on a port other than 27910 is joined with
+`connect room:CODE/10.0.0.1:PORT`.
+
+## Both players need the same game
+
+- **The same game data.** Game data is never sent between players: not a
+  map, not a model, nothing from a pak. A joiner without the data for the
+  host's game (an addon such as The Reckoning) is told so and does not
+  connect.
+- **The same version.** A host of another protocol version refuses the
+  joiner. Use the same release of the page and the native game.
+
+## What the messages mean
+
+The page shows these under the picture and on the start screen, which comes
+back after a failure; the game's own line is on its console.
+
+| The page says | Why |
+|---|---|
+| This page cannot host or join an online game: it has no relay set up | `config.js` names no relay. Single player still works ("Click to start"). |
+| That is not a room code | Not six letters and digits from the alphabet above, or not an invite link with `?join=CODE`. |
+| There is no room with that code | The host has left, or the code is wrong. |
+| The room is full | The relay's limit for a room (8 by default) is reached. |
+| The game is full: the host allows no more players | The host's player limit (`maxclients`). A player who just left keeps a place for 2 more seconds. |
+| The relay is busy | The relay has too many rooms or players: try later. |
+| The relay cannot be reached | Check your connection; the relay may be down. About 5 s. A host tries again by itself. |
+| The connection to the relay was lost, so the game ended | The relay went away or ended the session. |
+| The host ended the game | The host left (Leave game, quit, a new map in another game). |
+| The host ended the game, or dropped you from it | The host's game ended you without saying why. |
+| The host left, or can no longer be reached | The host's tab closed or its computer stopped answering: the line under the picture counts the seconds; the game ends after the timeout. |
+| The host removed you from the game | You were kicked. |
+| The host has a different version of the game | The protocol versions differ. |
+| The host plays X, and this page has no game data for it | Add that game's data first. |
+| This page was frozen | The browser or the computer stopped this page for a while; the host has probably dropped you. |
+| You left the game | You pressed Leave game. |

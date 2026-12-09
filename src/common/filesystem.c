@@ -119,6 +119,7 @@ fsPackTypes_t fs_packtypes[] = {
 char datadir[MAX_OSPATH];
 char fs_gamedir[MAX_OSPATH];
 qboolean file_from_protected_pak;
+qboolean file_from_pak; /* the last file opened came from a pak or pk3 */
 
 cvar_t *fs_basedir;
 cvar_t *fs_cddir;
@@ -490,6 +491,7 @@ FS_FOpenFile(const char *rawname, fileHandle_t *f, qboolean gamedir_only)
 	}
 
 	file_from_protected_pak = false;
+	file_from_pak = false;
 	handle = FS_HandleForFile(name, f);
 	Q_strlcpy(handle->name, name, sizeof(handle->name));
 	handle->mode = FS_READ;
@@ -539,6 +541,7 @@ FS_FOpenFile(const char *rawname, fileHandle_t *f, qboolean gamedir_only)
 				// (relevant for savegames, when starting map with wrong case but it's still found
 				//  because it's from pak, but save/bla/MAPname.sav/sv2 will have wrong case and can't be found then)
 				Q_strlcpy(handle->name, pack->files[i].name, sizeof(handle->name));
+				file_from_pak = true;
 
 				if (pack->pak)
 				{

@@ -31,6 +31,7 @@ html, body {
   background: rgba(0, 0, 0, 0.85);
   text-align: center;
   padding: 1em;
+  overflow: auto;
 }
 
 #overlay[hidden], [hidden] {
@@ -66,11 +67,77 @@ progress {
 
 /* the network game in one line (web/page.js, showNet) */
 #net {
-  text-align: center;
-  margin: 0 16px 8px;
   color: #cdb;
 }
 
 #net.trouble {
   color: #fb7;
+}
+
+/* Online games (web/lobby.js): the start screen's choices, the room panel, the plain words. Functional only; the
+   page's design comes in C7. */
+#online {
+  max-width: 40em;
+}
+
+#online fieldset {
+  border: 1px solid #555;
+  margin: 0.6em 0;
+  padding: 0.4em 0.8em;
+}
+
+#online label {
+  margin: 0 0.4em;
+  white-space: nowrap;
+}
+
+#online select, #online input, #room input {
+  font: inherit;
+}
+
+#codefield {
+  width: 16em;
+}
+
+#onlinemsg.error, #netsay {
+  color: #fb7;
+}
+
+a.button {
+  color: inherit;
+  display: inline-block;
+  padding: 0.5em 1.2em;
+  margin: 0.3em;
+  border: 1px solid #888;
+  text-decoration: none;
+}
+
+#room {
+  margin: 0 16px 8px;
+  padding: 0.3em 0.8em;
+  border: 1px solid #555;
+  text-align: center;
+}
+
+#room p {
+  margin: 0.3em 0;
+}
+
+#roomcode {
+  font-family: monospace;
+  font-size: 1.3em;
+  letter-spacing: 0.1em;
+}
+
+#roomlink {
+  width: min(28em, 80vw);
+}
+
+#netrow {
+  text-align: center;
+  margin: 0 16px 8px;
+}
+
+#netrow p {
+  margin: 0.2em 0;
 }

@@ -19,8 +19,8 @@
 //               relay_wt= and relay_cert= are then ignored), and the game's relay settings are read-only (no console
 //               command or command line changes them). A page whose config.js names none takes relay= only with
 //               ?test=1 and only when it is served from this machine (localhost, 127.x.x.x, ::1).
-//               (Hosting and joining from the page's own buttons come in a later chunk; for now the game's console:
-//               a listen server with maxclients > 1 makes a room, "connect room:CODE" joins one.)
+//               With a relay the start screen offers "Host an online game" and "Join with a code", and invite links
+//               (?host, ?join=CODE) work; doc/browser-port/playing-online.md says how to play.
 //
 //   testMode    false (the default, and what a public site must keep). With true, a link with ?test=1 turns on the
 //               page's test hooks on any host, among them args=, which hands the visitor's game any command line, and

@@ -55,18 +55,31 @@
  * the Doom Legacy browser port (doomlegacy-browser src/sdl/i_web.c: the
  * wake through a MessageChannel, the hidden pass, the counters).
  *
+ * A network game asked for before it is under way (the page's Host or
+ * Join, which set Module.q2NetPending to the time of the request) also
+ * gets hidden passes, for up to WEB_PENDING_MS or until a room is being
+ * entered: a player who clicks Host and switches to another tab at once
+ * must still get a room, though the game's first frame (an animation
+ * frame) never comes while the tab is hidden.
+ *
  * The page also gets, after every pass, Module.q2Stats (frame counters,
  * the server's frame number, the client's state and how long the server
  * has been silent) and, when it changed, Module.q2NetStatus(status) (the
- * rooms and how the client's network game ended), and on a new room
- * Module.q2NetRoom(code). Before every pass the console commands queued
- * in Module.q2Commands (an array of strings) are run.
+ * rooms, the players, the map, and how the client's network game ended:
+ * the room panel and the plain-words failures of web/lobby.js), and
+ * Module.q2NetRoom(code) once the host's own player is in the game in a
+ * new room (the room is announced only then, in the game too: a player
+ * joining while the host's own client still loads the map can overflow
+ * the host's reliable buffer, and the server then drops the host's own
+ * player). Before every pass the console commands queued in
+ * Module.q2Commands (an array of strings) are run.
  *
  * =======================================================================
  */
 
 #ifdef __EMSCRIPTEN__
 
+#include <dirent.h>
 #include <emscripten.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,6 +94,10 @@
 /* A pass this long after the last one: the page was frozen (a busy
    script, a debugger, a suspended tab), not merely slow. */
 #define WEB_FROZEN_MS 3000
+
+/* A network game the page asked for gets hidden passes this long at
+   most before a room is being entered (Module.q2NetPending). */
+#define WEB_PENDING_MS 30000
 
 /* the sound's switch (sound.c): S_Activate sets it, focus loss too */
 extern qboolean s_active;
@@ -101,8 +118,10 @@ static char web_note[256];          /* why the client's network game ends */
 static char web_ended[256];         /* how the last one ended, for the page */
 static int web_last_state;          /* cls.state after the last pass */
 static qboolean web_last_remote;    /* ... connected to another machine */
-static char web_last_status[1536];
-static char web_last_room[8];
+static char web_last_server[MAX_QPATH]; /* ... its address */
+static char web_last_print[256];    /* the server's last message to us */
+static char web_last_status[4096];
+static char web_last_room[8];       /* the room last announced */
 
 /* ------------------------------------------------------------------- */
 
@@ -260,7 +279,12 @@ EM_JS(void, web_install, (int tick_ms), {
 	};
 	document.addEventListener('visibilitychange', onvis);
 	if (document.hidden) {
-		onvis();
+		/* Hidden already (a click on Host, then another tab at once):
+		   no animation frame will start the game. This runs inside
+		   main(), so the first pass comes from a message, after it. */
+		s.timer = setTimeout(timer, 250);
+		s.posted = true;
+		chan.port2.postMessage(0);
 	}
 });
 
@@ -272,6 +296,24 @@ EM_JS(int, web_doc_hidden, (void), {
    without a network game too. */
 EM_JS(int, web_no_gate, (void), {
 	return Module.q2NoGate ? 1 : 0;
+});
+
+/* A network game the page asked for (Host, Join) that is not under way
+   yet: 1 while Module.q2NetPending is set and not older than ms. */
+EM_JS(int, web_net_pending, (int ms), {
+	var t = Module.q2NetPending;
+	if (!t) {
+		return 0;
+	}
+	if (performance.now() - t > ms) {
+		Module.q2NetPending = 0;
+		return 0;
+	}
+	return 1;
+});
+
+EM_JS(void, web_net_pending_done, (void), {
+	Module.q2NetPending = 0;
 });
 
 EM_JS(void, web_wake, (void), {
@@ -351,7 +393,7 @@ Sys_WebWake(void *user)
 static qboolean
 web_net_game(void)
 {
-	return NETV_Active() || web_no_gate();
+	return NETV_Active() || web_net_pending(WEB_PENDING_MS) || web_no_gate();
 }
 
 EMSCRIPTEN_KEEPALIVE int
@@ -389,6 +431,162 @@ void
 Sys_WebNetNote(const char *why)
 {
 	Q_strlcpy(web_note, why, sizeof(web_note));
+}
+
+/* text, one line: newlines become spaces, the ends trimmed, Quake's
+   coloured letters plain, anything else unprintable left out. */
+static void
+web_one_line(char *out, size_t size, const char *text)
+{
+	size_t n = 0;
+
+	for (; *text && (n + 1 < size); text++)
+	{
+		unsigned char c = (unsigned char)*text & 0x7f;
+
+		if ((c == '\n') || (c == '\r') || (c == '\t'))
+		{
+			c = ' ';
+		}
+
+		if ((c < ' ') || (c == 0x7f) || ((c == ' ') && ((n == 0) || (out[n - 1] == ' '))))
+		{
+			continue;
+		}
+
+		out[n++] = c;
+	}
+
+	while ((n > 0) && (out[n - 1] == ' '))
+	{
+		n--;
+	}
+
+	out[n] = '\0';
+}
+
+/* A message the server printed to this client (cl_parse.c): the last
+   one says why the server disconnects us (SV_FinalMessage, kick). */
+void
+Sys_WebNetPrint(const char *text)
+{
+	web_one_line(web_last_print, sizeof(web_last_print), text);
+}
+
+/* The server disconnected us (svc_disconnect, cl_parse.c). */
+void
+Sys_WebNetDisconnected(void)
+{
+	if (strstr(web_last_print, "You were kicked"))
+	{
+		Q_strlcpy(web_note, "the host kicked this player out of the game", sizeof(web_note));
+	}
+	else if (!strncmp(web_last_print, "Server ", 7))
+	{
+		/* SV_Shutdown's final message: "Server was killed.",
+		   "Server quit", "Server crashed: ..." */
+		snprintf(web_note, sizeof(web_note), "the host ended the game (\"%s\")", web_last_print);
+	}
+	else
+	{
+		Q_strlcpy(web_note, "the host ended the game or dropped this player", sizeof(web_note));
+	}
+}
+
+/* An out-of-band print from the server while connecting (cl_network.c):
+   the answers of SVC_DirectConnect (sv_conless.c) that refuse the
+   connect for good end it here (natively the client asks again every
+   3 s, for ever). "Bad challenge." and "No challenge for address." can
+   pass (the next try may work). */
+qboolean
+Sys_WebConnectRefused(const char *text)
+{
+	char line[256];
+	int version;
+
+	web_one_line(line, sizeof(line), text);
+
+	if (sscanf(line, "Server is protocol version %i", &version) == 1)
+	{
+		snprintf(web_note, sizeof(web_note),
+				"a different game version: the host speaks protocol %i, this game %i (\"%s\")",
+				version, PROTOCOL_VERSION, line);
+		return true;
+	}
+
+	if (!strcmp(line, "Server is full."))
+	{
+		Q_strlcpy(web_note, "the host's game is full (\"Server is full.\")", sizeof(web_note));
+		return true;
+	}
+
+	if (strstr(line, "Connection refused."))
+	{
+		snprintf(web_note, sizeof(web_note), "the host refused this player (\"%s\")", line);
+		return true;
+	}
+
+	return false;
+}
+
+/* The official addons need their own data (paks), which is never sent
+   between players: a joiner without it can't play the host's game.
+   Other game directories may hold loose files the host can send. */
+static const struct
+{
+	const char *dir;
+	const char *name;
+} web_addons[] = {
+	{"ctf", "Capture the Flag"},
+	{"xatrix", "The Reckoning"},
+	{"rogue", "Ground Zero"},
+};
+
+static qboolean
+web_has_paks(const char *dir)
+{
+	char path[MAX_OSPATH];
+	struct dirent *e;
+	qboolean found = false;
+	DIR *d;
+
+	snprintf(path, sizeof(path), "%s/%s", datadir, dir);
+
+	if (!(d = opendir(path)))
+	{
+		return false;
+	}
+
+	while (!found && (e = readdir(d)))
+	{
+		size_t n = strlen(e->d_name);
+
+		found = (n > 4) && (!Q_strcasecmp(e->d_name + n - 4, ".pak") ||
+				!Q_strcasecmp(e->d_name + n - 4, ".pk3"));
+	}
+
+	closedir(d);
+
+	return found;
+}
+
+qboolean
+Sys_WebGameDataMissing(const char *gamedir)
+{
+	size_t i;
+
+	for (i = 0; i < sizeof(web_addons) / sizeof(web_addons[0]); i++)
+	{
+		if (!Q_strcasecmp(gamedir, web_addons[i].dir) && !web_has_paks(web_addons[i].dir))
+		{
+			snprintf(web_note, sizeof(web_note),
+					"the host plays %s (%s), and this page has no game data for it: add its data first "
+					"(game data is never sent between players)", web_addons[i].name, web_addons[i].dir);
+			return true;
+		}
+	}
+
+	return false;
 }
 
 /* The client timed out (cl_network.c). If this page was frozen and
@@ -544,13 +742,107 @@ web_client_state_name(int state)
 	}
 }
 
+/* The players and the game, for the room panel: the server's list on
+   the host, the client's configstrings on a joiner. Names one line,
+   plain ASCII. */
+static void
+web_json_players(char *out, size_t size, qboolean hosting)
+{
+	char names[MAX_CLIENTS * 20];
+	char name[64];
+	const char *map;
+	char *p, *nl;
+	int i, max = 0, count = 0;
+	size_t n;
+
+	names[0] = '\0';
+
+	if (!hosting || (SV_WebPlayers(names, sizeof(names), &max) < 0))
+	{
+		names[0] = '\0';
+		max = 0;
+
+		if (cls.state >= ca_connected)
+		{
+			max = (int)strtol(cl.configstrings[CS_MAXCLIENTS], NULL, 10);
+
+			for (i = 0; i < MAX_CLIENTS; i++)
+			{
+				const char *cs = cl.configstrings[CS_PLAYERSKINS + i];
+				const char *end = strchr(cs, '\\');
+				size_t len = end ? (size_t)(end - cs) : strlen(cs);
+
+				if (!len || (len >= sizeof(name)))
+				{
+					continue;
+				}
+
+				memcpy(name, cs, len);
+				name[len] = '\0';
+				Q_strlcat(names, name, sizeof(names));
+				Q_strlcat(names, "\n", sizeof(names));
+			}
+		}
+	}
+
+	Q_strlcat(out, ",\"players\":[", size);
+
+	for (p = names; *p && (nl = strchr(p, '\n')); p = nl + 1)
+	{
+		*nl = '\0';
+		web_one_line(name, sizeof(name), p);
+
+		if (count++)
+		{
+			Q_strlcat(out, ",", size);
+		}
+
+		web_json_string(out, size, name);
+	}
+
+	n = strlen(out);
+	snprintf(out + n, size - n, "],\"maxPlayers\":%i,\"map\":", max);
+
+	/* "maps/demo1.bsp" -> "demo1" */
+	map = (cls.state >= ca_connected) ? cl.configstrings[CS_MODELS + 1] : "";
+	Q_strlcpy(name, map, sizeof(name));
+
+	if (!strncmp(name, "maps/", 5))
+	{
+		memmove(name, name + 5, strlen(name + 5) + 1);
+	}
+
+	if ((n = strlen(name)) > 4 && !Q_strcasecmp(name + n - 4, ".bsp"))
+	{
+		name[n - 4] = '\0';
+	}
+
+	web_json_string(out, size, name);
+	Q_strlcat(out, ",\"game\":", size);
+	web_json_string(out, size, (cls.state >= ca_connected) ? cl.gamedir : "");
+	Q_strlcat(out, ",\"mode\":", size);
+	web_json_string(out, size, !hosting ? "" : Cvar_VariableValue("deathmatch") ? "deathmatch" :
+			Cvar_VariableValue("coop") ? "coop" : "");
+}
+
+/* The host's room is ready and its own player is in the game: the room
+   can be announced (see the top of this file). */
+static void
+web_announce_room(const char *code)
+{
+	Com_Printf("Your room code is %s: others join with it (the page's Join, or \"connect %s\").\n",
+			code, code);
+	SCR_CenterPrint(va("Room code: %s\nOthers join with this code.", code));
+	web_net_room(code);
+}
+
 void
 Sys_WebEndFrame(void)
 {
 	netv_status_t host, join;
 	char json[sizeof(web_last_status)];
 	int sv_frame, sv_clients;
-	qboolean remote;
+	qboolean remote, hosting, host_in;
 	int silent = -1;
 
 	sv_frame = SV_WebFrameNum(&sv_clients);
@@ -566,22 +858,56 @@ Sys_WebEndFrame(void)
 			cl.frame.valid ? cl.frame.serverframe : -1, silent,
 			web_freeze_ms, web_freeze_ms ? Sys_Milliseconds() - web_thaw_at : -1);
 
-	/* how the client's game with another machine ended */
-	if ((cls.state == ca_disconnected) && (web_last_state >= ca_connected) && web_last_remote)
+	/* a network game the page asked for is under way */
+	if (NETV_Active())
 	{
+		web_net_pending_done();
+	}
+
+	/* how the client's game with another machine ended, or why its
+	   connect did (refused, the room failed) */
+	if ((cls.state == ca_disconnected) && (web_last_state >= ca_connecting) && web_last_remote)
+	{
+		char code[8], tmp[8];
+		const char *p = web_last_server + 5;
+		size_t len = strcspn(p, ":/");
+
 		NETV_GetStatus(NS_CLIENT, &join);
+		code[0] = '\0';
+
+		if (NET_IsRoomAddress(web_last_server) && (len < sizeof(tmp)))
+		{
+			memcpy(tmp, p, len);
+			tmp[len] = '\0';
+
+			if (!NET_BareRoomCode(tmp, code))
+			{
+				code[0] = '\0';
+			}
+		}
 
 		if (web_note[0])
 		{
 			Q_strlcpy(web_ended, web_note, sizeof(web_ended));
 		}
-		else if (join.state == NETV_FAILED && join.error_text[0])
+		else if (join.error_text[0] && code[0] && !strcmp(code, join.wanted))
 		{
-			snprintf(web_ended, sizeof(web_ended), "the room closed: %s", join.error_text);
+			if (web_last_state >= ca_connected)
+			{
+				snprintf(web_ended, sizeof(web_ended), "the room closed: %s", join.error_text);
+			}
+			else
+			{
+				snprintf(web_ended, sizeof(web_ended), "can't join room %s: %s", code, join.error_text);
+			}
+		}
+		else if (web_last_state >= ca_connected)
+		{
+			Q_strlcpy(web_ended, "disconnected", sizeof(web_ended));
 		}
 		else
 		{
-			Q_strlcpy(web_ended, "disconnected", sizeof(web_ended));
+			Q_strlcpy(web_ended, "the connect was given up", sizeof(web_ended));
 		}
 	}
 	else if ((cls.state == ca_connecting) && (web_last_state != ca_connecting))
@@ -594,9 +920,11 @@ Sys_WebEndFrame(void)
 		if (cls.state < ca_connected)
 		{
 			web_note[0] = '\0';
+			web_last_print[0] = '\0';
 		}
 
 		web_last_remote = remote;
+		Q_strlcpy(web_last_server, cls.servername, sizeof(web_last_server));
 	}
 
 	web_last_state = cls.state;
@@ -604,6 +932,10 @@ Sys_WebEndFrame(void)
 	/* the rooms, when something changed */
 	NETV_GetStatus(NS_SERVER, &host);
 	NETV_GetStatus(NS_CLIENT, &join);
+
+	/* this page runs the server, and its own player is in the game */
+	hosting = (sv_frame >= 0);
+	host_in = hosting && (cls.state == ca_active) && !strcmp(cls.servername, "localhost");
 
 	json[0] = '{';
 	json[1] = '\0';
@@ -618,6 +950,8 @@ Sys_WebEndFrame(void)
 	web_json_string(json, sizeof(json), (cls.state != ca_disconnected) ? cls.servername : "");
 	Q_strlcat(json, ",\"ended\":", sizeof(json));
 	web_json_string(json, sizeof(json), web_ended);
+	Q_strlcat(json, host_in ? ",\"hostInGame\":true" : ",\"hostInGame\":false", sizeof(json));
+	web_json_players(json, sizeof(json), hosting);
 	Q_strlcat(json, "}", sizeof(json));
 
 	if (strcmp(json, web_last_status))
@@ -626,10 +960,10 @@ Sys_WebEndFrame(void)
 		web_net_status(json);
 	}
 
-	if ((host.state == NETV_READY) && strcmp(host.room, web_last_room))
+	if ((host.state == NETV_READY) && host_in && strcmp(host.room, web_last_room))
 	{
 		Q_strlcpy(web_last_room, host.room, sizeof(web_last_room));
-		web_net_room(host.room);
+		web_announce_room(host.room);
 	}
 	else if (host.state != NETV_READY)
 	{

@@ -64,8 +64,42 @@ NET_IsRoomAddress(const char *s)
 	return true;
 }
 
-#ifdef USE_VNET
+/* vnet's room codes: 6 symbols of this alphabet (no I, O, 0, 1). */
 static const char room_alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+qboolean
+NET_BareRoomCode(const char *s, char *out)
+{
+	int i;
+
+	if (!s || (strlen(s) != ROOM_CODE_LEN))
+	{
+		return false;
+	}
+
+	for (i = 0; i < ROOM_CODE_LEN; i++)
+	{
+		char c = s[i];
+
+		if ((c >= 'a') && (c <= 'z'))
+		{
+			c = c - 'a' + 'A';
+		}
+
+		if (!strchr(room_alphabet, c))
+		{
+			return false;
+		}
+
+		out[i] = c;
+	}
+
+	out[ROOM_CODE_LEN] = '\0';
+
+	return true;
+}
+
+#ifdef USE_VNET
 
 /* Upper-cases a code of exactly 6 symbols of the alphabet into out (7 bytes).
    s may continue after the code (len says where the code ends). */

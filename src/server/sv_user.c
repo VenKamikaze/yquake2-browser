@@ -423,6 +423,9 @@ SV_BeginDownload_f(void)
 	extern cvar_t *allow_download_sounds;
 	extern cvar_t *allow_download_maps;
 	extern qboolean file_from_protected_pak;
+#ifdef __EMSCRIPTEN__
+	extern qboolean file_from_pak;
+#endif
 	int offset = 0;
 
 	name = Cmd_Argv(1);
@@ -468,6 +471,19 @@ SV_BeginDownload_f(void)
 	{
 		sv_client->downloadcount = sv_client->downloadsize;
 	}
+
+#ifdef __EMSCRIPTEN__
+	/* A browser host never sends anything from a pak: game data (the
+	   demo's, or retail data the player added to the page) is never
+	   passed between players. Loose files (a custom map) still go. */
+	if (sv_client->download && file_from_pak)
+	{
+		Com_Printf("Not sending %s to %s: it is in a pak, and game data is never sent to other players.\n",
+				name, sv_client->name);
+		FS_FreeFile(sv_client->download);
+		sv_client->download = NULL;
+	}
+#endif
 
 	if (!sv_client->download || ((strncmp(name, "maps/", 5) == 0) && file_from_protected_pak))
 	{

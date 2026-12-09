@@ -271,12 +271,13 @@ const freeze = (m, ms) => m.page.evaluate((n) => { const t = performance.now(); 
 
 // ---- native machines ---------------------------------------------------------------------------------------------
 
-// q2ded as nobody, hosting a room on the relay. o.env: more environment (VNET_IMPAIR). Its UDP port is a free one
+// q2ded as nobody, hosting a room on the relay. o.env: more environment (VNET_IMPAIR), o.datadir: another data
+// directory. Its UDP port is a free one
 // (q2ded also listens on UDP), so joiners use room:CODE:PORT.
 function startQ2ded(name, relay, args, o) {
   const home = homeFor(name);
   const port = freeUdpPort();
-  const argv = asUser().concat(['stdbuf', '-oL', Q2DED, '-datadir', DATA, '+set', 'port', String(port),
+  const argv = asUser().concat(['stdbuf', '-oL', Q2DED, '-datadir', (o && o.datadir) || DATA, '+set', 'port', String(port),
     '+set', 'net_relay_udp', relay.udp].concat(args));
   const m = { name, kind: 'q2ded', text: '', port, home };
   // stdin a pipe that is never written (q2ded's NET_Sleep select()s on it)
@@ -861,4 +862,13 @@ async function main() {
   return L.summary('netplay');
 }
 
-main().then((code) => process.exit(code), (err) => { console.error(err); process.exit(1); });
+if (require.main === module) {
+  main().then((code) => process.exit(code), (err) => { console.error(err); process.exit(1); });
+} else {
+  // the helpers, for tests/web/lobby.js
+  module.exports = {
+    RELAY_BIN, Q2DED, QUAKE2, PROBE, DATA, tmpRoot, track, killAll, stopChild, asUser, homeFor, freeUdpPort, ensureTools,
+    startRelay, startQ2ded, startNativeClient, runProbe, waitFor, roomCode, waitActive, faults, checkNoFaults, closeAll,
+    playersSeen, HIDE_SRC, UNHIDE_SRC, FAULTS, CA_ACTIVE, sleep, now,
+  };
+}

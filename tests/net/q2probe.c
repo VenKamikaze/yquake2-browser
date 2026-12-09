@@ -33,6 +33,11 @@
  *                            again, from the same address and qport)
  *   --hold MS                at the end stay MS ms (in the room, connected)
  *   --join-only              only join the room (and stay --hold ms)
+ *   --fake-host "TEXT"       instead of all that: host a room (its code on
+ *                            stdout, "Room code: X"), answer getchallenge,
+ *                            and answer every connect with the print TEXT
+ *                            (a refusal such as "Server is protocol version
+ *                            35."), for --timeout s
  *
  * Exit status: 0 done; 1 a check failed; 2 bad arguments; 3 the room
  * failed (the driver's message is on stdout); 4 no answer in --timeout s.
@@ -177,10 +182,13 @@ Com_DPrintf(const char *fmt, ...)
 	fflush(stdout);
 }
 
+static qboolean fake_host;
+
 int
 Com_ServerState(void)
 {
-	return 0; /* never a server: the driver makes no host room */
+	/* a server only with --fake-host: the driver makes a host room */
+	return fake_host ? 2 : 0;
 }
 
 void
@@ -370,12 +378,81 @@ Probe_CountLine(const char *line, size_t len, int *count)
 	return sscanf(tmp, "%d cvars", count) == 1 && strstr(tmp, " cvars") && !strstr(tmp, "\"");
 }
 
+/* --fake-host: a room whose "server" answers getchallenge and refuses
+   every connect with text (another protocol version, say), as a real
+   server's SVC_DirectConnect does. */
+static int
+Probe_FakeHost(const char *relay, const char *text)
+{
+	byte buf[MAX_MSGLEN];
+	char reply[MAX_MSGLEN];
+	int start = Sys_Milliseconds();
+	static sizebuf_t msg;
+	netadr_t from;
+
+	if (!relay)
+	{
+		printf("q2probe: --fake-host needs --relay\n");
+		return 2;
+	}
+
+	NETV_Init();
+	Cvar_ForceSet("net_relay_udp", relay);
+	Cvar_ForceSet("dedicated", "1");
+	Cvar_ForceSet("maxclients", "8");
+	NETV_Config(true);
+
+	while (Sys_Milliseconds() - start < timeout_ms)
+	{
+		NET_Frame();
+
+		msg.data = buf;
+		msg.maxsize = sizeof(buf) - 1;
+		msg.cursize = 0;
+
+		while (NETV_GetPacket(NS_SERVER, &from, &msg))
+		{
+			int len = 0;
+
+			buf[msg.cursize] = 0;
+
+			if ((msg.cursize > 4) && (*(int *)buf == -1))
+			{
+				const char *c = (const char *)buf + 4;
+
+				if (!strncmp(c, "getchallenge", 12))
+				{
+					len = snprintf(reply + 4, sizeof(reply) - 4, "challenge 1234");
+				}
+				else if (!strncmp(c, "connect ", 8))
+				{
+					len = snprintf(reply + 4, sizeof(reply) - 4, "print\n%s\n", text);
+					printf("probe: refused a connect: %s\n", text);
+				}
+			}
+
+			if (len > 0)
+			{
+				memset(reply, 0xff, 4);
+				NETV_SendPacket(NS_SERVER, len + 4, reply, from);
+			}
+
+			msg.cursize = 0;
+		}
+
+		Probe_Sleep(1);
+	}
+
+	return 0;
+}
+
 int
 main(int argc, char **argv)
 {
 	const char *relay = NULL;
 	const char *password = "x";
 	const char *rcon = NULL;
+	const char *fake_text = NULL;
 	qboolean do_connect = false, check_cvarlist = false, strict = false;
 	qboolean join_only = false;
 	int long_len = 0, hold_ms = 0;
@@ -431,6 +508,11 @@ main(int argc, char **argv)
 		{
 			strict = true;
 		}
+		else if (!strcmp(argv[i], "--fake-host") && (i + 1 < argc))
+		{
+			fake_text = argv[++i];
+			fake_host = true;
+		}
 		else if (!strcmp(argv[i], "--join-only"))
 		{
 			join_only = true;
@@ -447,9 +529,15 @@ main(int argc, char **argv)
 		{
 			printf("usage: q2probe [--relay HOST:PORT] [--connect [--drop-connect N]] [--long N] [--rcon CMD]\n"
 				   "               [--password PW] [--check-cvarlist [--strict]] [--join-only --hold MS]\n"
-				   "               [--timeout S] [--quiet MS] [--verbose] room:CODE|udp:HOST:PORT\n");
+				   "               [--timeout S] [--quiet MS] [--verbose] room:CODE|udp:HOST:PORT\n"
+				   "       q2probe --relay HOST:PORT --fake-host TEXT [--timeout S]\n");
 			return 2;
 		}
+	}
+
+	if (fake_host)
+	{
+		return Probe_FakeHost(relay, fake_text);
 	}
 
 	if (!target)

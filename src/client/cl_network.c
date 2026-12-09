@@ -207,6 +207,20 @@ CL_Connect_f(void)
 
 	Q_strlcpy(server, Cmd_Argv(1), sizeof(server));
 
+#ifdef __EMSCRIPTEN__
+	{
+		/* A browser reaches other games only in relay rooms, and
+		   has no host names to mistake for one: a room code alone
+		   ("connect K7M2QX") means that room. */
+		char code[8];
+
+		if (NET_BareRoomCode(server, code))
+		{
+			Com_sprintf(server, sizeof(server), "room:%s", code);
+		}
+	}
+#endif
+
 	if (Com_ServerState())
 	{
 		/* if running a local server, kill it and reissue
@@ -712,6 +726,19 @@ CL_ConnectionlessPacket(void)
 	{
 		s = MSG_ReadString(&net_message);
 		Com_Printf("%s", s);
+
+#ifdef __EMSCRIPTEN__
+		/* The server refuses this connect (full, another protocol,
+		   the game said no): say so and stop, instead of asking
+		   again every 3 s for good. */
+		if ((cls.state == ca_connecting) && Sys_WebConnectRefused(s))
+		{
+			cls.state = ca_disconnected;
+			cls.connect_time = 0;
+			NET_LeaveRoomSoon();
+		}
+#endif
+
 		return;
 	}
 

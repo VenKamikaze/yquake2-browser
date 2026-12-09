@@ -1263,10 +1263,14 @@ SelectSpawnPoint(const edict_t *ent, vec3_t origin, vec3_t angles)
 		if (Q_stricmp(spot->classname, "info_player_start") == 0 && index != 0)
 		{
 			int counter = 0;
+			/* outside the loop: each pass looks at the next coop spot
+			   (restarting from the first one never ended when it was
+			   farther away than 550 units, as in the demo's demo2: the
+			   server hung when a second player joined a co-op game) */
+			edict_t *coopspot = NULL;
 
 			while (counter < 3)
 			{
-				edict_t *coopspot = NULL;
 				vec3_t d;
 
 				coopspot = G_Find(coopspot, FOFS(classname), "info_player_coop");

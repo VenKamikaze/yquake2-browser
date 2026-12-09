@@ -6,7 +6,8 @@
 #   quake2.{js,wasm}       engine (client, server, GLES3 renderer built in)
 #   baseq2/game.wasm       game module (side module, loaded with dlopen)
 #   index.html, page.js,   the page, copied from web/ (scripts/serve-wasm.sh
-#   page.css, config.js    serves the directory)
+#   lobby.js, page.css,    serves the directory)
+#   config.js
 #
 # and the game ABI test into build-web/test/gameload.{js,wasm}
 # (node tests/web/gameload.js).

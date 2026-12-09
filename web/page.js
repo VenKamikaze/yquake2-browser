@@ -7,7 +7,8 @@
 //
 // Loads quake2.js, puts the game module (baseq2/game.wasm, served next to the page) and the game data (config.js) into
 // the game's data directory /q2, keeps the config and saved games ($HOME/.yq2) in IndexedDB (IDBFS), starts the game
-// from a click (so that audio may start) and ends in a clear "the game has ended" state.
+// from a click (so that audio may start) and ends in a clear "the game has ended" state. Hosting and joining online
+// games (the start screen's choices, invite links, the room panel, plain words for failures) are web/lobby.js's.
 //
 // Test hooks, only with ?test=1, and ?test=1 acts only on a page served from this machine or when config.js has
 // testMode: true:
@@ -141,6 +142,7 @@
     startBtn.hidden = true;
     helpEl.hidden = true;
     if (document.pointerLockElement) { document.exitPointerLock(); }
+    if (window.Q2Lobby) { Q2Lobby.ended(); }
     showStatus(message, isError);
     reloadBtn.hidden = false;
     reloadBtn.focus();
@@ -231,8 +233,11 @@
     var stats = Module.q2Stats || {};
     var playing = st.client === 'connected' || st.client === 'active';
     if (h.state === 'connecting') { lines.push('Creating a room on the relay...'); }
-    else if (h.state === 'ready') {
-      lines.push('Hosting room ' + h.room + ' (' + h.transport + '): players join with "connect room:' + h.room + '".');
+    else if (h.state === 'ready' && !st.hostInGame) {
+      // the code is given out once the host's own player is in the game (web/lobby.js says why)
+      lines.push('The room is ready; its code shows once your game has loaded.');
+    } else if (h.state === 'ready') {
+      lines.push('Hosting room ' + h.room + ' (' + h.transport + '): others join with the code ' + h.room + '.');
     } else if (h.state === 'failed' && h.error) {
       lines.push('No room: ' + h.error + '.' + (h.retryMs >= 0 ? ' A new room in ' + Math.round(h.retryMs / 1000) + ' s.' : ''));
     }
@@ -262,7 +267,11 @@
     netEl.hidden = !text;
     netEl.className = /ended|stopped answering|was frozen|No room|Room [A-Z0-9]{6}:/.test(text) ? 'trouble' : '';
   }
-  Module.q2NetStatus = function (st) { window.q2Net.status = st; showNet(); };
+  Module.q2NetStatus = function (st) {
+    window.q2Net.status = st;
+    showNet();
+    if (window.Q2Lobby) { Q2Lobby.netStatus(st); }     // the room panel, the plain words (web/lobby.js)
+  };
   Module.q2NetRoom = function (code) { window.q2Net.room = code; };
   setInterval(function () { if (running && window.q2Net.status) { showNet(); } }, 500);
 
@@ -454,7 +463,9 @@
       progressEl.hidden = true;
       showStatus(storageNote);
       startBtn.hidden = false;
-      startBtn.focus();
+      // the lobby may hide it again (?host or ?join on a page that can't play online)
+      if (window.Q2Lobby) { Q2Lobby.dataReady(FS, DATA_DIR); }
+      if (!startBtn.hidden) { startBtn.focus(); }
     });
   }
 
@@ -494,8 +505,13 @@
     canvas.focus();
     fit();
     primeAudio();
+    var lobbyArgs = window.Q2Lobby ? Q2Lobby.args() : [];
+    // a network game asked for: the game runs while the page is hidden until it is under way (web.c), even if the
+    // player switches to another tab before the game's first frame
+    if (window.Q2Lobby && Q2Lobby.wantsNet()) { Module.q2NetPending = performance.now(); }
+    if (window.Q2Lobby) { Q2Lobby.started(); }
     try {
-      Module.callMain(gameArgs());
+      Module.callMain(gameArgs().concat(lobbyArgs));
     } catch (e) {
       if (e === 'unwind') { return; }                       // the main loop took over, as it should
       if (e && e.name === 'ExitStatus') { return; }         // exit(), reported by onExit
@@ -583,6 +599,12 @@
       get hidden() { return Module.q2Hidden ? Object.assign({}, Module.q2Hidden.stat) : null; },
       relay: NET
     };
+  }
+
+  // ---- Online games (web/lobby.js) --------------------------------------------------------------------
+
+  if (window.Q2Lobby) {
+    Q2Lobby.init({ relay: NET.relay, note: NET.note, start: start, started: function () { return running; }, module: Module });
   }
 
   // ---- Load the game ----------------------------------------------------------------------------------

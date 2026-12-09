@@ -594,6 +594,9 @@ qboolean NET_RoomFailed(const char *servername); /* asked every frame for the
 void NET_LeaveRoomSoon(void);               /* the client is done with its room
                                                (a disconnect, a new connect) */
 qboolean NET_AddressGone(netadr_t adr);     /* that player's room is closed */
+qboolean NET_BareRoomCode(const char *s, char *out); /* s is a room code alone
+                                               (6 symbols, any case): out (7 bytes)
+                                               gets it in upper case */
 
 /*=================================================================== */
 
@@ -912,7 +915,15 @@ void Sys_WebWake(void *user);            /* vnet's wake callback */
 qboolean Sys_WebDraw(void);              /* false: a hidden pass, draw nothing */
 void Sys_WebNetNote(const char *why);    /* why the client's network game ends */
 void Sys_WebNetTimedOut(void);           /* ... by the client's timeout */
+void Sys_WebNetPrint(const char *text);  /* a message the server printed to us */
+void Sys_WebNetDisconnected(void);       /* the server disconnected us */
+qboolean Sys_WebConnectRefused(const char *text); /* an OOB print while connecting:
+                                            true if it refuses the connect */
+qboolean Sys_WebGameDataMissing(const char *gamedir); /* the server's game needs
+                                            data this page lacks (said why) */
 int SV_WebFrameNum(int *clients);        /* sv_main.c: server frame, -1 if none */
+int SV_WebPlayers(char *names, size_t size, int *max); /* sv_main.c: the players'
+                                            names, one per line; -1 without a server */
 #endif
 
 // misc.c
