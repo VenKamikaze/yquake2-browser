@@ -554,6 +554,7 @@ SV_Map(qboolean attractloop, char *levelstring, qboolean loadgame, qboolean isau
 	size_t l;
 	char spawnpoint[MAX_QPATH];
 	const char *ext;
+	int i;
 
 	sv.loadgame = loadgame;
 	sv.attractloop = attractloop;
@@ -561,6 +562,14 @@ SV_Map(qboolean attractloop, char *levelstring, qboolean loadgame, qboolean isau
 	if ((sv.state == ss_dead) && !sv.loadgame)
 	{
 		SV_InitGame(); /* the game is just starting */
+	}
+
+	/* reliable data still queued for clients (sv_send.c) belongs to the
+	   level they leave: they load the next one from the start
+	   ("changing", "reconnect" below) */
+	for (i = 0; svs.clients && (i < maxclients->value); i++)
+	{
+		SV_ClientBacklogFree(&svs.clients[i]);
 	}
 
 	strcpy(level, levelstring);

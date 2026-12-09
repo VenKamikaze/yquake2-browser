@@ -326,10 +326,16 @@ SVC_DirectConnect(void)
 
 gotnewcl:
 
-	/* a place taken over may still hold a download */
+	/* a place taken over may still hold a download, or reliable data
+	   queued for the old connection (sv_send.c) */
 	if ((newcl != &temp) && newcl->download)
 	{
 		FS_FreeFile(newcl->download);
+	}
+
+	if (newcl != &temp)
+	{
+		SV_ClientBacklogFree(newcl);
 	}
 
 	/* build a new connection  accept the new client this

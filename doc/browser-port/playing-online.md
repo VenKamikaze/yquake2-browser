@@ -27,6 +27,10 @@ Adapted from doomlegacy-browser doco/browser/playing-online.md.
    2 of 8: Max, Ned"), and the map and mode. The game prints the code on its
    console and shows it in the middle of the screen as well. Before that the
    line under the picture says the code shows once your game has loaded.
+   (Players who join while your game is still loading no longer throw you
+   out: the server now queues what it sends a loading player instead of
+   dropping it, as stock Quake II did. The code still waits, so that the
+   first players find you in the game.)
 4. **Leave game** ends the game and brings back the start screen, where you
    can host or join another game without reloading. The others are told the
    host ended the game.

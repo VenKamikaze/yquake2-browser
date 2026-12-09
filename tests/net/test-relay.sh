@@ -319,7 +319,7 @@ loading_case() {
 	# wait for the server to answer (a probe asks every second)
 	t_probe loading-up --timeout 20 udp:127.0.0.1:27910
 	t0=$SECONDS
-	t_probe_bg loading-a --timeout 40 --connect --name LoaderA --load --stall udp:127.0.0.1:27910
+	t_probe_bg loading-a --timeout 20 --connect --name LoaderA --load --stall udp:127.0.0.1:27910
 	a=$probe_pid ao="$probe_out"
 	if ! t_wait_for "$ao" '^probe: load: stalled$' 15; then
 		t_bad "loading: A got the server's first reply and stalled"; cat "$ao"
@@ -343,7 +343,7 @@ loading_case() {
 	done
 	sleep 1
 	kill -USR1 "$a"
-	t_wait_pid "$a" 40
+	t_wait_pid "$a" 30
 	t_check "loading: A entered the game (status $t_status, $((SECONDS - t0)) s)" \
 		bash -c '[ "$1" = 0 ] && grep -qa "^probe: load: in the game" "$2"' _ "$t_status" "$ao"
 	t_check "loading: the server says A entered the game" has "$sd/out.txt" '^LoaderA entered the game'

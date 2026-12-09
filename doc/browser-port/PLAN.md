@@ -1123,7 +1123,8 @@ sequential is safer.
     reconnects by itself and misses what was said meanwhile. That made
     `native-joiners` fail about one run in three (the host never logged
     "native entered the game"); Quake II behaves the same natively, so the
-    engine is unchanged.
+    engine was left unchanged here (fixed later, in C6's notes: the
+    reliable backlog).
   - Results (`NETPLAY_PLAY=30`):
     - `node tests/web/netplay.js`: 129 checks, 0 failed. `pair` and
       `pair-wt` (relay-ws / relay-wt): host server 10.0 frames/s, joiner
@@ -1261,7 +1262,8 @@ sequential is safer.
     when a hidden join to a room that does not exist fails, and when a
     request is 30 s old.
   - **Coordinator requirement 2 (a joiner while the host's own client is
-    loading).** Mitigated in the flow, engine unchanged: in the browser
+    loading).** Fixed in the engine (the reliable backlog, under "Engine
+    changes" below); the page's mitigation stays, as the better flow: in the browser
     the room code is said (the console's "Room code: X" and "Your room
     code is ..." lines, its centre print, `Module.q2NetRoom`, the panel,
     the invite link, the Start Network Server menu's "room code") only
@@ -1271,12 +1273,8 @@ sequential is safer.
     while the room is ready. Before, the line says "its code shows once
     your game has loaded". `page-host-link` watches the page with a
     MutationObserver from the click on: nothing shows the code before.
-    The engine fix (not done): give each client a reliable backlog, as
-    R1Q2 and Q2PRO do, so a full reliable buffer queues instead of
-    dropping the client; or have `SV_Configstrings_f`/`SV_Baselines_f`
-    leave room in the chunk for what may be multicast before the next
-    request (stop at `MAX_MSGLEN/2` minus the largest configstring rather
-    than after crossing it).
+    A test that takes the code from the status early (`loading-join`)
+    shows the engine fix: the host's own player is no longer dropped.
   - Plain words: `web.c` gives each ending a fixed reason word
     (`endedReason`: kicked, host-ended, dropped, version, full, refused,
     no-data, no-map, map-differs, timeout, frozen, no-room, room-full,
@@ -1293,6 +1291,68 @@ sequential is safer.
     stays on its console. The players list in the status is capped (32
     names of 16 characters, `playerCount` counts all), and a status that
     would not fit its 8 KB is never sent cut (`{"overflow":true}`).
+  - **Engine change, every server (native and browser): a reliable
+    backlog per client.** Stock Quake II drops a client ("X overflowed")
+    as soon as reliable data for it does not fit its `netchan.message`
+    (1384 bytes, emptied only when the client has acknowledged the
+    previous reliable packet). A client still loading met it: the
+    configstrings and baselines it asks for come in chunks that fill
+    that buffer nearly to the top (with the default
+    `sv_optimize_mp_loadtime` 7, up to ~1370 bytes), and every player
+    joining or changing its userinfo meanwhile sends a configstring to
+    all clients, loading ones included (`SV_Multicast` with
+    `MULTICAST_ALL_R`). On a listen server that dropped the host's own
+    player, which reconnected by itself (C5's `native-joiners` flake).
+    The fix (src/server/sv_send.c, as R1Q2 and Q2PRO do it, smaller):
+    - All reliable data for a client goes through
+      `SV_ClientReliableWrite(cl, sizebuf)`, one or more whole messages
+      at a time: `SV_Multicast` and `PF_Unicast` (`gi.unicast`) with
+      reliable set, `SV_ClientPrintf`, `SV_BroadcastPrintf`, the
+      `RD_CLIENT` redirect, and `sv_user.c`'s replies (serverdata,
+      configstrings, baselines, downloads), which are now put together
+      in a reply buffer of `netchan.message`'s size and sent whole.
+    - If nothing is queued and it fits, it goes into `netchan.message`
+      as before; otherwise it is appended to the client's backlog
+      (records of a 2-byte length and the data, `Z_Realloc`ed on demand
+      from 4 KB up to `SV_BACKLOG_MAX`, 64 KB; no memory for a client
+      that never needs it). Once anything is queued, every later
+      reliable message for that client goes behind it: the client sees
+      everything in order.
+    - `SV_SendClientMessages` and `SV_SendPrepClientMessages` move whole
+      records from the backlog into `netchan.message` before each
+      transmit, as far as they fit; an empty backlog is freed.
+    - Only a backlog past 64 KB (or one message bigger than a packet,
+      which stock Quake II also could not send) drops the client, by the
+      old path (`netchan.message.overflowed`).
+    - The backlog is freed when the client is dropped (`SV_DropClient`,
+      which also makes room for its `svc_disconnect`), when a slot is
+      reused or taken over in `SVC_DirectConnect` (the relay zombie
+      reuse included), on a map change (`SV_Map`: what was queued
+      belongs to the old level; "changing" and "reconnect" follow), and
+      at `SV_Shutdown`.
+    - Nothing changes on the wire (protocol 34): any client, stock
+      ones included, gets the same messages, in more packets. A
+      configstrings chunk is now sized for an empty buffer: if
+      something is already waiting in `netchan.message` it follows in
+      the next reliable packet (one round trip later) instead of being
+      cut short. (Stock skipped a configstring outright when 700 bytes
+      were already waiting; a download chunk overflowed with 360.)
+    - Chunks were not made smaller (the other fix considered: leave
+      headroom in `SV_Configstrings_f`): that only narrows the window
+      (several joins, long names), the backlog closes it.
+    - Tests: `tests/net/test-relay.sh loading` (plain UDP, the server's
+      own behaviour; q2probe got `--load` and `--stall`, a client that
+      loads the level over a minimal netchan and can hold its answers
+      as a slow link does, and `--name`/`--skin`/`--renames`): A gets
+      the first reply and stalls; B joins; A asks for the configstrings
+      without acknowledging the packet B's join sent it, so the server
+      writes the long chunk behind it; C, D and E join with long names
+      and skins; A must enter the game. `tests/web/lobby.js
+      loading-join`: a page hosts; the moment its status says the room
+      is ready (its own player still loading, nothing announced), four
+      q2probe joiners connect with the code from the status, one
+      changing its skin 200 times; the host's own player must connect
+      and enter once and stay in.
   - **Engine changes, relay rooms only (native and browser).**
     - **Nothing from a pak goes to a relay player:** `SV_BeginDownload_f`
       refuses any file that came from a pak (`file_from_pak`, set by
@@ -1342,6 +1402,11 @@ sequential is safer.
       answering N s ago" after 3 s; the game itself ends after
       `cl_timeout` (120 s), unchanged.
   - Failure proofs (throwaway edits, restored after; the sources rebuilt):
+    - the server without the reliable backlog (60a28e1's `src/server`):
+      `test-relay.sh loading` fails 3 checks (the server logs "LoaderA
+      overflowed", A never gets in); `lobby.js loading-join` fails "the
+      host's own player connected and entered once" in 3 of 3 runs (the
+      host's player connected 3 times: dropped twice while loading);
     - the panel shown when the room is ready, not once it is announced:
       `page-host-link` fails "nothing on the page gave the code out before
       the host's own player was in the game";

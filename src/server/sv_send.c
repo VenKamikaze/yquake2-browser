@@ -33,6 +33,170 @@
 
 char sv_outputbuf[SV_OUTPUTBUF_LENGTH];
 
+/*
+ * The reliable backlog (not in stock Quake II).
+ *
+ * Reliable data for a client goes into its netchan.message, one
+ * packet's worth (MAX_MSGLEN - 16 bytes), which the netchan empties
+ * only once the client has acknowledged the reliable packet before.
+ * Stock Quake II drops the client ("overflowed") as soon as a write
+ * does not fit. A client still loading met that: the configstrings and
+ * baselines it asks for come in chunks that fill the buffer nearly to
+ * the top, and a player joining meanwhile sends its configstrings to
+ * everyone, the loading client included (on a listen server: the
+ * host's own player).
+ *
+ * As R1Q2 and Q2PRO do, a reliable message that does not fit is queued
+ * instead, whole, in a backlog the client gets on demand, and moved
+ * into netchan.message, whole messages at a time, before each transmit
+ * as room is made. Once anything is queued, every later reliable
+ * message for that client goes behind it, so the client gets them all
+ * in order. Only a backlog past SV_BACKLOG_MAX still drops the client.
+ * Nothing changes on the wire: any protocol 34 client gets the same
+ * messages, in more packets.
+ */
+
+#define SV_BACKLOG_MIN 4096
+#define SV_BACKLOG_MAX (64 * 1024)
+
+void
+SV_ClientBacklogFree(client_t *cl)
+{
+	if (cl->backlog)
+	{
+		Z_Free(cl->backlog);
+	}
+
+	cl->backlog = NULL;
+	cl->backlog_len = 0;
+	cl->backlog_size = 0;
+}
+
+/* drops the client as stock Quake II does (SV_SendClientMessages) */
+static void
+SV_ClientReliableOverflow(client_t *cl)
+{
+	SV_ClientBacklogFree(cl);
+	SZ_Clear(&cl->netchan.message);
+	cl->netchan.message.overflowed = true;
+}
+
+/*
+ * Sends msg (whole messages) to the client reliably: in netchan.message
+ * if nothing is queued and it fits, else at the end of the backlog.
+ */
+void
+SV_ClientReliableWrite(client_t *cl, const sizebuf_t *msg)
+{
+	sizebuf_t *rel = &cl->netchan.message;
+	byte *rec;
+	int need;
+
+	if (rel->overflowed)
+	{
+		return; /* being dropped */
+	}
+
+	if (msg->overflowed || (msg->cursize > rel->maxsize))
+	{
+		SV_ClientReliableOverflow(cl); /* could never be sent */
+		return;
+	}
+
+	if (msg->cursize <= 0)
+	{
+		return;
+	}
+
+	if (!cl->backlog_len && (rel->cursize + msg->cursize <= rel->maxsize))
+	{
+		SZ_Write(rel, msg->data, msg->cursize);
+		return;
+	}
+
+	if (cl->state <= cs_zombie)
+	{
+		return; /* it has left: nothing more is worth queueing */
+	}
+
+	need = cl->backlog_len + 2 + msg->cursize;
+
+	if (need > SV_BACKLOG_MAX)
+	{
+		SV_ClientReliableOverflow(cl);
+		return;
+	}
+
+	if (need > cl->backlog_size)
+	{
+		int size = cl->backlog_size ? cl->backlog_size : SV_BACKLOG_MIN;
+
+		while (size < need)
+		{
+			size *= 2;
+		}
+
+		cl->backlog = Z_Realloc(cl->backlog, size);
+		cl->backlog_size = size;
+	}
+
+	rec = cl->backlog + cl->backlog_len;
+	rec[0] = msg->cursize & 0xff;
+	rec[1] = (msg->cursize >> 8) & 0xff;
+	memcpy(rec + 2, msg->data, msg->cursize);
+	cl->backlog_len = need;
+}
+
+/* moves what fits of the backlog into netchan.message (before a transmit) */
+static void
+SV_ClientBacklogFlush(client_t *cl)
+{
+	sizebuf_t *rel = &cl->netchan.message;
+	int pos = 0, len;
+
+	if (!cl->backlog_len || rel->overflowed)
+	{
+		return;
+	}
+
+	while (pos < cl->backlog_len)
+	{
+		len = cl->backlog[pos] | (cl->backlog[pos + 1] << 8);
+
+		if (rel->cursize + len > rel->maxsize)
+		{
+			break;
+		}
+
+		SZ_Write(rel, cl->backlog + pos + 2, len);
+		pos += 2 + len;
+	}
+
+	if (pos >= cl->backlog_len)
+	{
+		SV_ClientBacklogFree(cl);
+		return;
+	}
+
+	memmove(cl->backlog, cl->backlog + pos, cl->backlog_len - pos);
+	cl->backlog_len -= pos;
+}
+
+/* svc_print, reliably */
+static void
+SV_ReliablePrint(client_t *cl, int level, const char *string)
+{
+	byte buf[MAX_MSGLEN];
+	sizebuf_t msg;
+
+	SZ_Init(&msg, buf, sizeof(buf));
+	msg.allowoverflow = true;
+	MSG_WriteByte(&msg, svc_print);
+	MSG_WriteByte(&msg, level);
+	MSG_WriteString(&msg, string);
+	SV_ClientReliableWrite(cl, &msg);
+}
+
 void
 SV_FlushRedirect(int sv_redirected, char *outputbuf)
 {
@@ -42,9 +206,7 @@ SV_FlushRedirect(int sv_redirected, char *outputbuf)
 	}
 	else if (sv_redirected == RD_CLIENT)
 	{
-		MSG_WriteByte(&sv_client->netchan.message, svc_print);
-		MSG_WriteByte(&sv_client->netchan.message, PRINT_HIGH);
-		MSG_WriteString(&sv_client->netchan.message, outputbuf);
+		SV_ReliablePrint(sv_client, PRINT_HIGH, outputbuf);
 	}
 }
 
@@ -61,9 +223,7 @@ SV_ClientPrintf(client_t *cl, int level, const char *fmt, ...)
 	vsnprintf(string, sizeof(string), fmt, argptr);
 	va_end(argptr);
 
-	MSG_WriteByte(&cl->netchan.message, svc_print);
-	MSG_WriteByte(&cl->netchan.message, level);
-	MSG_WriteString(&cl->netchan.message, string);
+	SV_ReliablePrint(cl, level, string);
 }
 
 /*
@@ -104,9 +264,7 @@ SV_BroadcastPrintf(int level, const char *fmt, ...)
 			continue;
 		}
 
-		MSG_WriteByte(&cl->netchan.message, svc_print);
-		MSG_WriteByte(&cl->netchan.message, level);
-		MSG_WriteString(&cl->netchan.message, string);
+		SV_ReliablePrint(cl, level, string);
 	}
 }
 
@@ -280,8 +438,14 @@ SV_Multicast(const vec3_t origin, multicast_t to)
 			}
 		}
 
-		SZ_Write(reliable ? &client->netchan.message : &client->datagram,
-				sv.multicast.data, sv.multicast.cursize);
+		if (reliable)
+		{
+			SV_ClientReliableWrite(client, &sv.multicast);
+		}
+		else
+		{
+			SZ_Write(&client->datagram, sv.multicast.data, sv.multicast.cursize);
+		}
 	}
 
 	SZ_Clear(&sv.multicast);
@@ -639,6 +803,8 @@ SV_SendClientMessages(void)
 			continue;
 		}
 
+		SV_ClientBacklogFlush(c);
+
 		if ((sv.state == ss_cinematic) ||
 			(sv.state == ss_demo) ||
 			(sv.state == ss_pic))
@@ -686,6 +852,8 @@ SV_SendPrepClientMessages(void)
 			SV_SendDisconnect(c);
 			continue;
 		}
+
+		SV_ClientBacklogFlush(c);
 
 		/* just update reliable	if needed */
 		if (c->netchan.message.cursize ||

@@ -61,6 +61,11 @@
  *                            meanwhile (so without acknowledging it), print
  *                            "probe: load: asked, stalled", and wait for
  *                            another SIGUSR1 before going on
+ *   --renames N              (with --connect) then change the userinfo N
+ *                            times, 20 ms apart (skin, then name, as a
+ *                            player trying skins in the menu does): each
+ *                            change is a configstring the server sends
+ *                            reliably to every client, loading ones too
  *   --hold MS                at the end stay MS ms (in the room, connected)
  *   --join-only              only join the room (and stay --hold ms)
  *   --fake-host "TEXT"       instead of all that: host a room (its code on
@@ -904,6 +909,39 @@ Probe_Load(int qport, qboolean stall)
 	return 0;
 }
 
+/* --renames: N userinfo changes over the netchan (sequence *seq on) */
+static void
+Probe_Renames(int qport, int *seq, int count, const char *name, const char *skin)
+{
+	byte pkt[MAX_MSGLEN], reply[4096];
+	int i, len, start;
+
+	for (i = 0; i < count; i++)
+	{
+		memset(pkt, 0, 8);
+		pkt[0] = *seq & 0xff;
+		pkt[1] = (*seq >> 8) & 0xff;
+		pkt[2] = (*seq >> 16) & 0xff;
+		(*seq)++;
+		len = 8;
+		pkt[len++] = qport & 0xff;
+		pkt[len++] = (qport >> 8) & 0xff;
+		pkt[len++] = clc_userinfo;
+		len += snprintf((char *)pkt + len, sizeof(pkt) - len,
+				"\\name\\%.11s%04d\\skin\\%s%d\\rate\\25000\\msg\\1\\hand\\2", name, i % 10000, skin, i) + 1;
+		Probe_Send(pkt, len);
+
+		for (start = Sys_Milliseconds(); Sys_Milliseconds() - start < 20; Probe_Sleep(1))
+		{
+			while (Probe_Receive(reply, sizeof(reply)) > 0)
+			{
+			}
+		}
+	}
+
+	printf("probe: %d userinfo changes sent\n", count);
+}
+
 /* "disconnect" over the netchan, with sequence seq */
 static void
 Probe_Disconnect(int qport, int seq)
@@ -942,7 +980,7 @@ main(int argc, char **argv)
 	qboolean do_connect = false, check_cvarlist = false, strict = false;
 	qboolean join_only = false, rejoin = false, load = false, stall = false;
 	const char *name = "q2probe", *skin = "male/grunt";
-	int long_len = 0, hold_ms = 0;
+	int long_len = 0, hold_ms = 0, renames = 0;
 	int i, n, challenge, qport;
 	char reply[4096];
 	char text[MAX_MSGLEN];
@@ -999,6 +1037,10 @@ main(int argc, char **argv)
 		{
 			skin = argv[++i];
 		}
+		else if (!strcmp(argv[i], "--renames") && (i + 1 < argc))
+		{
+			renames = atoi(argv[++i]);
+		}
 		else if (!strcmp(argv[i], "--load"))
 		{
 			load = true;
@@ -1043,7 +1085,7 @@ main(int argc, char **argv)
 		else
 		{
 			printf("usage: q2probe [--relay HOST:PORT] [--connect [--drop-connect N] [--download FILE] [--qport N] [--rejoin]\n"
-				   "               [--name NAME] [--skin SKIN] [--load [--stall]]]\n"
+				   "               [--name NAME] [--skin SKIN] [--load [--stall]] [--renames N]]\n"
 				   "               [--long N] [--rcon CMD] [--password PW] [--check-cvarlist [--strict]] [--join-only --hold MS]\n"
 				   "               [--timeout S] [--quiet MS] [--verbose] room:CODE|udp:HOST:PORT\n"
 				   "       q2probe --relay HOST:PORT --fake-host TEXT [--timeout S]\n");
@@ -1188,6 +1230,11 @@ main(int argc, char **argv)
 	if (do_connect && download && ((n = Probe_Download(download, qport, &seq)) != 0))
 	{
 		return n;
+	}
+
+	if (do_connect && (renames > 0))
+	{
+		Probe_Renames(qport, &seq, renames, name, skin);
 	}
 
 	if (long_len > 0)

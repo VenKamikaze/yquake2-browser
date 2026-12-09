@@ -58,8 +58,7 @@ PF_Unicast(const edict_t *ent, qboolean reliable)
 
 	if (reliable)
 	{
-		SZ_Write(&client->netchan.message, sv.multicast.data,
-				sv.multicast.cursize);
+		SV_ClientReliableWrite(client, &sv.multicast);
 	}
 	else
 	{

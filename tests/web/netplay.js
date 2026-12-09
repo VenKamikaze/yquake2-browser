@@ -349,11 +349,10 @@ async function roomCode(m, ms) {
   if (!r) { console.log(`  ${m.name} has no room; its output ends:\n` + (await m.out()).slice(-1200)); }
   return r ? r[1] : '';
 }
-// A host page's room code, once the host's own player is in the game too. A player who connects while the host's
-// own client is still loading (the configstrings) can make the server's reliable buffer for the host overflow (a
-// configstring for the newcomer on top of the long first chunk, 1384 bytes): the server drops the host's client, which
-// reconnects by itself and misses what was said meanwhile ("native entered the game"). Quake II does the same
-// natively; the tests wait, as a host does before giving out the code.
+// A host page's room code, once the host's own player is in the game too, as the page gives it out. (A player who
+// connected while the host's own client was still loading once overflowed the server's reliable buffer for the host,
+// which dropped the host's client; the server now queues what does not fit, src/server/sv_send.c, and lobby.js
+// loading-join checks it. The tests still wait, as a host does before giving out the code.)
 async function hostRoom(m) {
   const code = await roomCode(m);
   if (code && !(await waitActive(m, 30000))) { console.log(`  ${m.name}: its own player is not in the game`); }

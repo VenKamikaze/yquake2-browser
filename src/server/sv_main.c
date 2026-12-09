@@ -65,6 +65,15 @@ void SV_ConnectionlessPacket(void);
 void
 SV_DropClient(client_t *drop)
 {
+	/* what was still queued for it no longer matters; the disconnect
+	   does, so it gets room (a backlog keeps netchan.message full) */
+	SV_ClientBacklogFree(drop);
+
+	if (drop->netchan.message.cursize >= drop->netchan.message.maxsize)
+	{
+		SZ_Clear(&drop->netchan.message);
+	}
+
 	/* add the disconnect */
 	MSG_WriteByte(&drop->netchan.message, svc_disconnect);
 
@@ -83,6 +92,7 @@ SV_DropClient(client_t *drop)
 
 	drop->state = cs_zombie; /* become free in a few seconds */
 	drop->name[0] = 0;
+	SV_ClientBacklogFree(drop); /* what the game sent it while it left */
 }
 
 /*
@@ -819,6 +829,14 @@ SV_Shutdown(char *finalmsg, qboolean reconnect)
 	/* free server static data */
 	if (svs.clients)
 	{
+		/* as many as SV_FinalMessage counts (maxclients may differ) */
+		int i, numClients = svs.num_client_entities / (UPDATE_BACKUP * 64);
+
+		for (i = 0; i < numClients; i++)
+		{
+			SV_ClientBacklogFree(&svs.clients[i]);
+		}
+
 		Z_Free(svs.clients);
 	}
 

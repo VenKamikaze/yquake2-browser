@@ -31,6 +31,20 @@
 #define CMD_MARGIN 40 /* space in message reserved for command */
 #define SAFE_MARGIN 24 /* space reserved for more data added elsewhere */
 
+/* What is sent to the client asking (serverdata, configstrings,
+   baselines, downloads) is put together in a reply buffer of
+   netchan.message's size, then sent whole by SV_ClientReliableWrite:
+   behind anything queued for the client (sv_send.c), and never
+   overflowing what is already in its netchan.message. */
+#define REPLY_SIZE (MAX_MSGLEN - 16)
+
+static void
+SV_BeginReply(sizebuf_t *msg, byte *buf)
+{
+	SZ_Init(msg, buf, REPLY_SIZE);
+	msg->allowoverflow = true;
+}
+
 edict_t *sv_player;
 
 static void
@@ -56,6 +70,8 @@ SV_New_f(void)
 {
 	static char *gamedir;
 	int playernum;
+	byte buf[REPLY_SIZE];
+	sizebuf_t msg;
 
 	Com_DPrintf("New() from %s\n", sv_client->name);
 
@@ -77,11 +93,12 @@ SV_New_f(void)
 	gamedir = (char *)Cvar_VariableString("gamedir");
 
 	/* send the serverdata */
-	MSG_WriteByte(&sv_client->netchan.message, svc_serverdata);
-	MSG_WriteLong(&sv_client->netchan.message, PROTOCOL_VERSION);
-	MSG_WriteLong(&sv_client->netchan.message, svs.spawncount);
-	MSG_WriteByte(&sv_client->netchan.message, sv.attractloop);
-	MSG_WriteString(&sv_client->netchan.message, gamedir);
+	SV_BeginReply(&msg, buf);
+	MSG_WriteByte(&msg, svc_serverdata);
+	MSG_WriteLong(&msg, PROTOCOL_VERSION);
+	MSG_WriteLong(&msg, svs.spawncount);
+	MSG_WriteByte(&msg, sv.attractloop);
+	MSG_WriteString(&msg, gamedir);
 
 	if ((sv.state == ss_cinematic) || (sv.state == ss_pic))
 	{
@@ -92,10 +109,10 @@ SV_New_f(void)
 		playernum = sv_client - svs.clients;
 	}
 
-	MSG_WriteShort(&sv_client->netchan.message, playernum);
+	MSG_WriteShort(&msg, playernum);
 
 	/* send full levelname */
-	MSG_WriteString(&sv_client->netchan.message, sv.configstrings[CS_NAME]);
+	MSG_WriteString(&msg, sv.configstrings[CS_NAME]);
 
 	/* game server */
 	if (sv.state == ss_game)
@@ -105,10 +122,12 @@ SV_New_f(void)
 		memset(&sv_client->lastcmd, 0, sizeof(sv_client->lastcmd));
 
 		/* begin fetching configstrings */
-		MSG_WriteByte(&sv_client->netchan.message, svc_stufftext);
-		MSG_WriteString(&sv_client->netchan.message,
+		MSG_WriteByte(&msg, svc_stufftext);
+		MSG_WriteString(&msg,
 				va("cmd configstrings %i 0\n", svs.spawncount));
 	}
+
+	SV_ClientReliableWrite(sv_client, &msg);
 }
 
 static qboolean
@@ -166,9 +185,8 @@ _NumIndexSkips(int start, int end)
 }
 
 static void
-SV_AddBaselines(int start, qboolean allow_zero)
+SV_AddBaselines(sizebuf_t *msg, int start, qboolean allow_zero)
 {
-	sizebuf_t *msg;
 	int i, is_opt;
 
 	if (start < 0)
@@ -176,7 +194,6 @@ SV_AddBaselines(int start, qboolean allow_zero)
 		start = 0;
 	}
 
-	msg = &sv_client->netchan.message;
 	is_opt = SV_Optimizations() & OPTIMIZE_MSGUTIL;
 
 	for (i = start; i < sv.numbaselines; i++)
@@ -223,7 +240,8 @@ static void
 SV_Configstrings_f(void)
 {
 	const char *cs;
-	sizebuf_t *msg;
+	byte buf[REPLY_SIZE];
+	sizebuf_t reply, *msg = &reply;
 	int i, start;
 	int opt;
 
@@ -251,7 +269,7 @@ SV_Configstrings_f(void)
 		start = 0;
 	}
 
-	msg = &sv_client->netchan.message;
+	SV_BeginReply(msg, buf);
 	opt = SV_Optimizations();
 	i = start;
 
@@ -307,7 +325,7 @@ SV_Configstrings_f(void)
 		if (opt & OPTIMIZE_CSBASE)
 		{
 			/* try use remainder of packet for baselines */
-			SV_AddBaselines(0, true);
+			SV_AddBaselines(msg, 0, true);
 		}
 		else
 		{
@@ -321,12 +339,16 @@ SV_Configstrings_f(void)
 		MSG_WriteString(msg, 
 			va("cmd configstrings %i %i\n", svs.spawncount, i));
 	}
+
+	SV_ClientReliableWrite(sv_client, msg);
 }
 
 static void
 SV_Baselines_f(void)
 {
 	int start = (Cmd_Argc() > 2) ? (int)strtol(Cmd_Argv(2), (char **)NULL, 10) : 0;
+	byte buf[REPLY_SIZE];
+	sizebuf_t msg;
 
 	Com_DPrintf("Baselines(%i) from %s\n", start, sv_client->name);
 
@@ -345,7 +367,9 @@ SV_Baselines_f(void)
 		return;
 	}
 
-	SV_AddBaselines(start, false);
+	SV_BeginReply(&msg, buf);
+	SV_AddBaselines(&msg, start, false);
+	SV_ClientReliableWrite(sv_client, &msg);
 }
 
 static void
@@ -375,6 +399,8 @@ SV_NextDownload_f(void)
 	int r;
 	int percent;
 	int size;
+	byte buf[REPLY_SIZE];
+	sizebuf_t msg;
 
 	if (!sv_client->download)
 	{
@@ -388,8 +414,9 @@ SV_NextDownload_f(void)
 		r = 1024;
 	}
 
-	MSG_WriteByte(&sv_client->netchan.message, svc_download);
-	MSG_WriteShort(&sv_client->netchan.message, r);
+	SV_BeginReply(&msg, buf);
+	MSG_WriteByte(&msg, svc_download);
+	MSG_WriteShort(&msg, r);
 
 	sv_client->downloadcount += r;
 	size = sv_client->downloadsize;
@@ -400,9 +427,10 @@ SV_NextDownload_f(void)
 	}
 
 	percent = sv_client->downloadcount * 100 / size;
-	MSG_WriteByte(&sv_client->netchan.message, percent);
-	SZ_Write(&sv_client->netchan.message,
+	MSG_WriteByte(&msg, percent);
+	SZ_Write(&msg,
 			sv_client->download + sv_client->downloadcount - r, r);
+	SV_ClientReliableWrite(sv_client, &msg);
 
 	if (sv_client->downloadcount != sv_client->downloadsize)
 	{
@@ -411,6 +439,20 @@ SV_NextDownload_f(void)
 
 	FS_FreeFile(sv_client->download);
 	sv_client->download = NULL;
+}
+
+/* svc_download -1: the client has no file to wait for */
+static void
+SV_RefuseDownload(void)
+{
+	byte buf[REPLY_SIZE];
+	sizebuf_t msg;
+
+	SV_BeginReply(&msg, buf);
+	MSG_WriteByte(&msg, svc_download);
+	MSG_WriteShort(&msg, -1);
+	MSG_WriteByte(&msg, 0);
+	SV_ClientReliableWrite(sv_client, &msg);
 }
 
 static void
@@ -451,9 +493,7 @@ SV_BeginDownload_f(void)
 		/* MUST be in a subdirectory */
 		|| !strstr(name, "/"))
 	{
-		MSG_WriteByte(&sv_client->netchan.message, svc_download);
-		MSG_WriteShort(&sv_client->netchan.message, -1);
-		MSG_WriteByte(&sv_client->netchan.message, 0);
+		SV_RefuseDownload();
 		return;
 	}
 
@@ -499,9 +539,7 @@ SV_BeginDownload_f(void)
 			sv_client->download = NULL;
 		}
 
-		MSG_WriteByte(&sv_client->netchan.message, svc_download);
-		MSG_WriteShort(&sv_client->netchan.message, -1);
-		MSG_WriteByte(&sv_client->netchan.message, 0);
+		SV_RefuseDownload();
 		return;
 	}
 
