@@ -488,6 +488,34 @@ SV_RefuseDownload(void)
 	SV_SendReply(&msg, 0);
 }
 
+/* A file name that ends in the extension of a program library:
+   .wasm, .so (also libx.so.1), .dll or .dylib, in any case. */
+static qboolean
+SV_IsProgramCode(const char *name)
+{
+	static const char *ext[] = {".wasm", ".so", ".dll", ".dylib"};
+	const char *base = strrchr(name, '/');
+	const char *at;
+	size_t i, n;
+
+	base = base ? base + 1 : name;
+	n = strlen(base);
+
+	for (i = 0; i < sizeof(ext) / sizeof(ext[0]); i++)
+	{
+		size_t e = strlen(ext[i]);
+
+		if ((n >= e) && !Q_strcasecmp(base + n - e, ext[i]))
+		{
+			return true;
+		}
+	}
+
+	at = Q_strcasestr(base, ".so.");
+
+	return at && (at > base);
+}
+
 /* Is the client the server is talking to a relay player? In the browser
    always: a page has no plain UDP. */
 static qboolean
@@ -549,6 +577,19 @@ SV_BeginDownload_f(void)
 		(Q_strncasecmp(name, "video/", 6) == 0 || Q_strncasecmp(name, "music/", 6) == 0))
 	{
 		Com_Printf("Not sending %s to %s: video and music files are never sent to relay players.\n",
+				name, sv_client->name);
+		SV_RefuseDownload();
+		return;
+	}
+
+	/* Program code never goes to a relay player (in the browser to no
+	   player at all): game modules and other libraries (*.wasm, *.so,
+	   *.dll, *.dylib, in any case and any folder, loose or in a pak). In
+	   Quake II only the server runs the game module; a player joining a
+	   mod gets its maps, models and sounds, never its code. */
+	if (SV_ClientIsRelayPlayer() && SV_IsProgramCode(name))
+	{
+		Com_Printf("Not sending %s to %s: program code (game modules, libraries) is never sent to relay players.\n",
 				name, sv_client->name);
 		SV_RefuseDownload();
 		return;

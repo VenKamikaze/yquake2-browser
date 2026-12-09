@@ -46,6 +46,7 @@
   var cfg = null;                 // from page.js: relay, note, start(), started(), module (the game's Module)
   var intent = { kind: '', code: '', error: '' };   // what the start button does: '' (single player), 'host', 'join'
   var games = {};                 // game directory -> its maps
+  var mods = {};                  // game directory -> true: a mod (not an official game) with its own program code
   var st = null;                  // the game's last network status (web.c)
   var overlayOpen = false;        // the start screen is up over a running game
   var lastEnded = '';             // the last end of a network game seen
@@ -149,16 +150,21 @@
 
   // The game directories with data (a .pak or .pk3, as web.c's web_has_paks counts them) and their maps, from the
   // game's data directory. An official addon (ctf, xatrix, rogue) also needs its own game module there
-  // (DIR/game.wasm, C8): without it the game can't play it. Data a player adds (C7) must go into this data
-  // directory too, or web_has_paks and this must learn where it is.
+  // (DIR/game.wasm, C8): without it the game can't play it. A mod with its own program code (DIR/game.wasm, uploaded by
+  // the player, C8b) is offered with or without paks of its own (the base game's maps then; the page asks before its
+  // code first runs, web/mods.js). Data a player adds (C7) must go into this data directory too, or web_has_paks and
+  // this must learn where it is.
   function readGames(FS, dataDir) {
     var found = {};
+    mods = {};
     list(FS, dataDir).forEach(function (g) {
       if (!WORD_RE.test(g)) { return; }
       var files = list(FS, dataDir + '/' + g);
       var paks = files.filter(function (f) { return /\.(pak|pk3)$/i.test(f); });
-      if (!paks.length) { return; }
-      if (g !== 'baseq2' && GAMES[g] && files.indexOf('game.wasm') < 0) { return; }
+      var code = files.indexOf('game.wasm') >= 0;
+      if (code && !GAMES[g]) { mods[g] = true; }
+      if (!paks.length && !mods[g]) { return; }
+      if (g !== 'baseq2' && GAMES[g] && !code) { return; }
       var maps = {};
       paks.sort().forEach(function (p) {
         if (/\.pak$/i.test(p)) { pakMaps(FS, dataDir + '/' + g + '/' + p, maps); } else { pk3Maps(FS, dataDir + '/' + g + '/' + p, maps); }
@@ -168,6 +174,13 @@
         if (m) { maps[m[1].toLowerCase()] = true; }
       });
       found[g] = Object.keys(maps).filter(function (m) { return WORD_RE.test(m); }).sort();
+    });
+    // a mod plays on the base game's maps too (the game searches baseq2 after the mod's own folder)
+    Object.keys(mods).forEach(function (g) {
+      if (!found[g]) { return; }
+      var all = {};
+      found[g].concat(found.baseq2 || []).forEach(function (m) { all[m] = true; });
+      found[g] = Object.keys(all).sort();
     });
     return found;
   }
@@ -182,13 +195,13 @@
     if (keep && items.some(function (it) { return it[0] === keep; })) { sel.value = keep; }
   }
 
-  function gameLabel(g) { return GAMES[g] ? GAMES[g] + (g === 'baseq2' ? '' : ' (' + g + ')') : g; }
+  function gameLabel(g) { return GAMES[g] ? GAMES[g] + (g === 'baseq2' ? '' : ' (' + g + ')') : mods[g] ? g + ' (a mod with its own code)' : g; }
   function fillGames() {
     var names = Object.keys(games).sort(function (a, b) { return a === 'baseq2' ? -1 : b === 'baseq2' ? 1 : a < b ? -1 : 1; });
     options($('hostgame'), names.map(function (g) { return [g, gameLabel(g)]; }), $('hostgame').value || 'baseq2');
     // what a click on "Click to start" plays: the base game, or a mission pack (an addon with its data and module)
-    var solo = names.filter(function (g) { return g === 'baseq2' || SOLO_ADDONS.indexOf(g) >= 0; });
-    options($('startgame'), solo.map(function (g) { return [g, GAMES[g]]; }), $('startgame').value || 'baseq2');
+    var solo = names.filter(function (g) { return g === 'baseq2' || SOLO_ADDONS.indexOf(g) >= 0 || mods[g]; });
+    options($('startgame'), solo.map(function (g) { return [g, GAMES[g] || gameLabel(g)]; }), $('startgame').value || 'baseq2');
     fillMaps();
   }
   function fillMaps() {
@@ -227,7 +240,7 @@
   // The game the start button plays alone: the select's, if it is one the page offers (data and module).
   function soloGame() {
     var g = $('startgame').value;
-    return g && g !== 'baseq2' && SOLO_ADDONS.indexOf(g) >= 0 && games[g] ? g : 'baseq2';
+    return g && g !== 'baseq2' && (SOLO_ADDONS.indexOf(g) >= 0 || mods[g]) && games[g] ? g : 'baseq2';
   }
   function nameArg() {
     var n = $('playername').value.trim();
@@ -329,7 +342,7 @@
   function startLabel() {
     if (intent.kind === 'host') { return 'Click to host a game'; }
     if (intent.kind === 'join') { return 'Click to join room ' + intent.code; }
-    return soloGame() === 'baseq2' ? 'Click to start' : 'Click to play ' + GAMES[soloGame()];
+    return soloGame() === 'baseq2' ? 'Click to start' : 'Click to play ' + (GAMES[soloGame()] || soloGame());
   }
 
   // What the start screen offers before the game runs, from the relay and the address.
@@ -359,15 +372,25 @@
   function go(kind, code) {
     if (!cfg || !cfg.relay) { return; }
     if (kind === 'host' && !hostChoices().map) { message('The game data has no maps to host.', true); return; }
+    var before = intent;
     intent = { kind: kind, code: code || '', error: '' };
     message('', false);
     showPlain('');
-    pending();
     if (cfg.started()) {
-      sendCommands(commandsFor(kind, code));
-      closeOverlay();
+      // a mod's own program code: asked first (web/mods.js); nothing is sent to the game without a yes
+      var game = kind === 'host' ? hostChoices().game : '';
+      var asked = game && game !== 'baseq2' && cfg.gate ? cfg.gate(game) : Promise.resolve(true);
+      asked.then(function (ok) {
+        if (!ok) { intent = before; return; }
+        pending();
+        sendCommands(commandsFor(kind, code));
+        closeOverlay();
+      });
     } else {
-      cfg.start();
+      pending();
+      Promise.resolve(cfg.start()).then(function (ok) {
+        if (ok === false) { intent = before; cfg.module.q2NetPending = 0; updateStart(); }
+      });
     }
   }
 
@@ -556,9 +579,18 @@
     inviteLink: inviteLink,
     plain: plain,
     args: function () { return args(); },
+    // the game directory the first start runs ('' the base game, or a joiner's: its host's server sets it), for page.js
+    // to ask before a mod's own code runs (web/mods.js)
+    gameToRun: function () {
+      if (intent.kind === 'join') { return ''; }
+      var g = intent.kind === 'host' && cfg && cfg.relay ? hostChoices().game : soloGame();
+      return g === 'baseq2' ? '' : g;
+    },
+    isMod: function (g) { return !!mods[g]; },
     // a network game is asked for: the first game's start (page.js) sets Module.q2NetPending
     wantsNet: function () { return !!(cfg && cfg.relay && intent.kind); },
-    // page.js: { relay: the page's relay ('' none), note: why none, start(), started(), module }
+    // page.js: { relay: the page's relay ('' none), note: why none, start() (Promise: did it start), started(), module,
+    // gate(game) (Promise: may a mod's own code run, web/mods.js) }
     init: function (c) {
       cfg = c;
       readAddress();

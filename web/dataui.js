@@ -4,9 +4,11 @@
 // (a folder, files or a .zip, picked or dropped on the page), the 3.20 point release (links to trusted sources from
 // config.js, then the .exe dropped on the page: this page never hosts or fetches it), the demo's licence, and "Forget my
 // game data". The data itself is web/data.js's; page.js puts what is kept into the game's data directory.
+// Mods with their own program code (C8b): name, size, the SHA-256 of their code, whether they run without asking
+// (web/mods.js: "Ask again" takes that back) and "Remove" (the mod's files and the permission go).
 // Structure adapted from VenKamikaze/doomlegacy-browser web/pwads.js (the picker and the drop, the plain messages).
 //
-//   Q2DataUI.init({ config, hooks, changed(), running(), state() })    wiring, from page.js
+//   Q2DataUI.init({ config, hooks, changed(), removed(dir), running(), state() })    wiring, from page.js
 //   Q2DataUI.refresh()  the list of what is kept     Q2DataUI.needData()  the game has no pak0.pak: the panel opens
 //   Q2DataUI.demoFailed(err)  the demo could not be loaded     Q2DataUI.ended()  the game has ended
 //
@@ -45,6 +47,7 @@
     busy = on;
     window.q2Data.busy = on;
     ['pickfolder', 'pickfiles', 'forgetbtn'].forEach(function (id) { $(id).disabled = on; });
+    Array.prototype.forEach.call($('modlist').querySelectorAll('button'), function (b) { b.disabled = on; });
     $('datapanel').setAttribute('aria-busy', on ? 'true' : 'false');
     if (!on) { $('dataprogress').hidden = true; }
   }
@@ -64,7 +67,10 @@
       var ul = $('datalist');
       while (ul.firstChild) { ul.removeChild(ul.firstChild); }
       var groups = {}, rows = [];
+      var mods = {};
       files.forEach(function (f) {
+        var code = /^([a-z0-9_]+)\/game\.wasm$/.exec(f.path);
+        if (code) { mods[code[1]] = f; return; }
         var m = /^([^/]+\/(?:players|video|music))\//.exec(f.path);
         if (m) {
           var g = groups[m[1]] || (groups[m[1]] = { path: m[1] + '/', count: 0, size: 0, source: f.source });
@@ -82,6 +88,7 @@
         ul.appendChild(li);
       });
       $('datalistbox').hidden = !rows.length;
+      modRows(files, mods);
       $('forgetbtn').hidden = !rows.length;
       var lic = files.some(function (f) { return f.path === 'license.txt'; });
       $('licensebox').hidden = !(lic || (cfg.config.data && cfg.config.data.demo));
@@ -90,6 +97,68 @@
       setText('datavolatile', vol ? 'This browser would not let the page keep files, so they are lost when the page is closed.' : '');
       $('datavolatile').hidden = !vol;
     });
+  }
+
+  // The mods with their own program code, and the mods allowed to run without asking that are not kept here (any more).
+  function modRows(files, mods) {
+    var ul = $('modlist');
+    while (ul.firstChild) { ul.removeChild(ul.firstChild); }
+    var M = window.Q2Mods;
+    var remembered = M ? M.remembered() : {};
+    var shown = {};
+    Object.keys(mods).sort().forEach(function (dir) {
+      var code = mods[dir], hex = code.sha256 || '';
+      var mine = files.filter(function (f) { return f.path.indexOf(dir + '/') === 0; });
+      var total = mine.reduce(function (n, f) { return n + f.size; }, 0);
+      shown[hex] = true;
+      var li = document.createElement('li');
+      li.dataset.mod = dir;
+      var name = document.createElement('span'); name.className = 'modname'; name.textContent = dir;
+      var facts = document.createElement('span'); facts.className = 'modfacts';
+      facts.textContent = mine.length + (mine.length === 1 ? ' file, ' : ' files, ') + D.mb(total) + '; its code game.wasm ' + D.mb(code.size) +
+        ', SHA-256 ' + (hex ? hex.slice(0, 12) + '...' : 'unknown');
+      facts.title = hex;
+      li.appendChild(name); li.appendChild(facts);
+      li.appendChild(document.createElement('br'));
+      var trust = document.createElement('span'); trust.className = 'modtrust';
+      var rem = hex && own(remembered, hex);
+      trust.textContent = rem ? 'Runs without asking (you allowed this exact file). ' : 'The page asks before its code runs. ';
+      if (rem) { trust.className += ' allowed'; }
+      li.appendChild(trust);
+      if (rem) { li.appendChild(button('Ask again', 'askagain', function () { M.forget(hex); say('The page will ask again before the code of ' + dir + ' runs.'); refresh(); })); }
+      li.appendChild(button('Remove', 'removemod', function () { removeMod(dir, hex); }));
+      ul.appendChild(li);
+    });
+    Object.keys(remembered).filter(function (h) { return !shown[h]; }).sort().forEach(function (h) {
+      var li = document.createElement('li');
+      var name = document.createElement('span'); name.className = 'modname'; name.textContent = remembered[h].name || 'a mod';
+      var facts = document.createElement('span'); facts.className = 'modtrust allowed';
+      facts.textContent = 'Not kept here; this exact code (SHA-256 ' + h.slice(0, 12) + '...) runs without asking. ';
+      li.appendChild(name); li.appendChild(facts);
+      li.appendChild(button('Ask again', 'askagain', function () { M.forget(h); say('The page will ask again before that code runs.'); refresh(); }));
+      ul.appendChild(li);
+    });
+    $('modbox').hidden = !ul.firstChild;
+  }
+  function own(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+  function button(text, cls, fn) {
+    var b = document.createElement('button');
+    b.type = 'button'; b.className = cls; b.textContent = text; b.disabled = busy;
+    b.addEventListener('click', fn);
+    return b;
+  }
+  // A mod's files out of the browser's copy and the game's data directory, and its permission to run.
+  function removeMod(dir, hex) {
+    if (busy) { notBusyYet(); return; }
+    if (cfg.running()) { fail(D.DataError('refused', 'A mod cannot be removed while the game runs: reload the page first.')); return; }
+    clearMessages();
+    setBusy(true);
+    D.removeDir(dir, cfg.hooks).then(function (gone) {
+      if (hex && window.Q2Mods) { Q2Mods.forget(hex); }
+      if (cfg.removed) { cfg.removed(dir); }
+      say('Removed the mod ' + dir + ' (' + gone.length + (gone.length === 1 ? ' file' : ' files') + ') and its permission to run.');
+      window.q2Data.last = { ok: true, kind: 'removed', text: dir };
+    }, fail).then(function () { setBusy(false); return refresh(); }).then(function () { window.q2Data.seq++; });
   }
 
   // The three readings under the start button: what the game will play, whether online games are offered, and whether
@@ -173,6 +242,7 @@
       });
       return chain;
     }).catch(function (e) {
+      say('');                // not the progress line of the file that failed
       fail(e);
       // what was stored before the failure stays, and the game may be able to use it
       if (e && e.stored && e.stored.length) { again = true; }
@@ -225,6 +295,8 @@
     $('forgetyes').addEventListener('click', function () {
       setBusy(true);
       say('Removing the game data kept in this browser...');
+      // the mods go with the rest, and so does every permission to run a mod's code
+      if (window.Q2Mods) { Q2Mods.forgetAll(); }
       D.forgetAll(cfg.hooks).then(function () { window.q2Data.forgotten = true; location.reload(); }, function (e) { fail(e); setBusy(false); });
     });
     $('licensebtn').addEventListener('click', showLicense);

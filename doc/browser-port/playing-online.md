@@ -118,6 +118,54 @@ too. A dedicated server on a port other than 27910 is joined with
 - **The same version.** A host of another protocol version refuses the
   joiner. Use the same release of the page and the native game.
 
+## Mods with their own program code
+
+Some mods bring their own game code: in the browser, a `game.wasm` built for
+it (an Emscripten side module, like the page's own `baseq2/game.wasm`). A
+page can play such a mod alone or host it.
+
+- **Adding one.** Open **Game data** and drop the mod's folder (or a `.zip`
+  of it) with its paks and its `game.wasm`; the file must be
+  `<mod folder>/game.wasm`. The page refuses, and says why:
+  - a `game.wasm` for `baseq2`, `ctf`, `xatrix` or `rogue` (the page's own
+    modules are never replaced), and a `game.wasm` without a folder (the
+    page cannot tell which mod it belongs to: drop the mod's folder);
+  - a folder name other than letters, digits and `_` (at most 32);
+  - a file that is not a WebAssembly game module (no `GetGameAPI`, not a
+    side module), one larger than 8 MB (the most a browser compiles at once
+    in a page), and one that needs a function the engine does not give game
+    modules (the list is `scripts/game-abi.txt`);
+  - any other program file: `.so`, `.dll` and `.dylib` (desktop game code,
+    which a browser cannot run) and other executables are never kept.
+  The page keeps the file unchanged with its SHA-256. **Game data** lists
+  each mod with its size and the start of its SHA-256, a **Remove** button,
+  and, for one you allowed to run without asking, **Ask again**. **Forget my
+  game data** removes the mods and every permission too.
+- **The warning.** The mod's code does not run until you say so. Before it
+  first runs (**Play**, **Host**, or `game`/`map` on the console) the page
+  asks: the mod's code comes from the file named there, with its full
+  SHA-256, not from this site; it runs inside this page and can do anything
+  this page can, including reading your stored game data and talking to
+  the network. **Cancel** (the default, and Escape) runs nothing. **Run this
+  mod** runs it; with **Remember my choice for this exact file** the page
+  does not ask again for that file. The permission belongs to the exact
+  file: a changed `game.wasm` (another SHA-256) is asked about again. When
+  you allowed it from the console, start the map again (`map demo1`). The
+  engine itself refuses a mod's code whose SHA-256 you have not allowed,
+  so nothing gets past the question.
+- **What the warning means.** A browser game module shares the engine's
+  memory: it is not sandboxed from the page. Only run code from someone you
+  trust, exactly as with a program you download.
+- **Hosting.** **Host** offers the mod among the games, with its own maps
+  and the base game's. The host's game runs the mod's code.
+- **Joining.** A joiner never downloads or runs game code: the host's game
+  sets the joiner's game directory, and the joiner plays with its own data
+  and the files the host may send (files from the mod's own paks). A host
+  never sends program code (`.wasm`, `.so`, `.dll`, `.dylib`, in any case
+  and any folder) to a player in a relay room, and the game itself, in a
+  page or native, refuses to download such a file from any server. A native
+  server still offers its files to plain UDP players as before.
+
 ## What the messages mean
 
 The page shows these under the picture and on the start screen, which comes

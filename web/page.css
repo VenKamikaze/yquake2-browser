@@ -263,6 +263,13 @@ body.dragging::before {
   max-height: 16rem; overflow: auto; white-space: pre-wrap; background: #0c0f10; padding: 0.8rem; font-size: 0.85rem; color: var(--bone);
   border-left: 3px solid var(--rust); max-width: 60rem;
 }
+#modlist { list-style: none; padding: 0; margin: 0.3rem 0 0; }
+#modlist li { padding: 0.5rem 0 0.6rem; border-bottom: 1px solid var(--steel-lo); overflow-wrap: anywhere; }
+#modlist .modname { font: 700 1.1rem var(--display); letter-spacing: 0.03em; color: var(--bone); margin-right: 0.5em; }
+#modlist .modfacts, #modlist .modtrust { color: var(--mute); }
+#modlist .modtrust.allowed { color: var(--amber); }
+#modlist button { font-size: 0.85rem; min-height: 36px; padding: 0.45em 0.9em; }
+.note { color: var(--mute); font-size: 0.9rem; }
 #point320links { padding-left: 1.2rem; }
 #point320facts { color: var(--mute); font-size: 0.9rem; overflow-wrap: anywhere; }
 #datamsg, #databusy { color: var(--bone); border-left: 4px solid var(--amber); padding-left: 0.7rem; }
@@ -300,6 +307,33 @@ body.dragging::before {
 #netrow { text-align: center; margin: 0 16px 8px; }
 #netrow p { margin: 0.2em 0; }
 #net { color: #bcd2c6; }
+#modsay { color: var(--bone); }
+#modsay.trouble { color: var(--alarm); }
+
+/* ---- the question before a mod's own program code first runs ---- */
+#consent {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  height: fit-content;
+  width: min(40rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+  color: var(--bone);
+  border: 0;
+  border-top: 6px solid var(--alarm);
+  padding: 1.4rem 1.6rem 1.2rem;
+}
+#consent::backdrop {
+  background: repeating-linear-gradient(-45deg, rgba(8, 10, 11, 0.88) 0 18px, rgba(40, 18, 8, 0.88) 18px 36px);
+}
+#consent h2 { font-size: clamp(1.3rem, 4vw, 1.7rem); color: var(--amber); letter-spacing: 0.03em; margin-bottom: 0.6rem; }
+#consent p { margin: 0.55rem 0; }
+#consent .hash { word-break: break-all; font-size: 0.85rem; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+#consent .warn { color: #ffd2c4; background: rgba(162, 68, 31, 0.28); border-left: 4px solid var(--alarm); padding: 0.45rem 0.8rem; font-weight: 600; }
+#consent label { display: flex; flex-wrap: nowrap; align-items: flex-start; gap: 0.6em; margin: 0; }
+#consent input[type="checkbox"] { flex: none; width: 1.3rem; height: 1.3rem; margin: 0.1rem 0 0; accent-color: var(--amber); }
+#consent .row { justify-content: flex-end; }
 #net.trouble { color: var(--alarm); }
 #help, #testinfo { text-align: center; margin: 0 16px 8px; color: var(--mute); font-size: 14px; }
 
@@ -316,6 +350,8 @@ body.dragging::before {
   fieldset label, #hostbox select { width: 100%; }
   #hostbox button, #joinbox button, #landing button { width: 100%; }
   #stage.running #overlay { inset: 8px; }
+  #consent { padding: 1rem 1rem 0.9rem; }
+  #consent .row button { flex: 1 1 100%; }
 }
 
 @media (prefers-reduced-motion: reduce) {

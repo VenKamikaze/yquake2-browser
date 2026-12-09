@@ -36,7 +36,8 @@ site="$variant/site"
 rm -rf "$site"
 mkdir -p "$site/baseq2"
 cp "$variant/release/quake2.js" "$variant/release/quake2.wasm" "$site/"
-cp "$main/release/index.html" "$main/release/page.js" "$main/release/page.css" "$main/release/config.js" "$site/"
+# the page as the normal build has it (web/*: the page, its scripts and style)
+cp "$root"/web/*.html "$root"/web/*.js "$root"/web/*.css "$site/"
 cp "$main/release/baseq2/game.wasm" "$site/baseq2/"
 
 WASM_DIR="$site" exec node "$root/tests/web/missing-import.js"

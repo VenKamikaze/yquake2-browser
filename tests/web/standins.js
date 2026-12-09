@@ -91,4 +91,58 @@ function retailInstall(prefix) {
   return f;
 }
 
-module.exports = { bytesOf, makePak, makeZip, sha256, retailInstall };
+// ---- stand-in game modules (C8b): a real game.wasm with a few bytes changed, so that it is a mod's, not the site's ----
+
+function leb(n) {
+  const out = [];
+  do { let b = n & 127; n >>>= 7; if (n) { b |= 128; } out.push(b); } while (n);
+  return Buffer.from(out);
+}
+function readLeb(b, at) {
+  let n = 0, shift = 0, x;
+  do { x = b[at++]; n += (x & 127) * Math.pow(2, shift); shift += 7; } while (x & 128);
+  return [n, at];
+}
+// A WebAssembly custom section (id 0): name and payload. A module may have them anywhere; the loader ignores them.
+function customSection(name, payload) {
+  const nm = Buffer.from(name), body = Buffer.concat([leb(nm.length), nm, Buffer.from(payload)]);
+  return Buffer.concat([Buffer.from([0]), leb(body.length), body]);
+}
+// The module with one more custom section at its end: the same code, another SHA-256 (a "mod", or its next version).
+function withSection(wasm, name, payload) { return Buffer.concat([wasm, customSection(name, payload)]); }
+// The module with one imported function renamed (module "env"): from the game ABI to something the engine must refuse.
+function renameImport(wasm, from, to) {
+  const out = [wasm.subarray(0, 8)];
+  let at = 8, done = false;
+  while (at < wasm.length) {
+    const id = wasm[at];
+    let [size, p] = readLeb(wasm, at + 1);
+    const end = p + size;
+    if (id !== 2) { out.push(wasm.subarray(at, end)); at = end; continue; }
+    let [count, q] = readLeb(wasm, p);
+    const entries = [];
+    for (let i = 0; i < count; i++) {
+      let mlen, nlen;
+      [mlen, q] = readLeb(wasm, q); const mod = wasm.subarray(q, q + mlen).toString(); q += mlen;
+      [nlen, q] = readLeb(wasm, q); let name = wasm.subarray(q, q + nlen).toString(); q += nlen;
+      const kind = wasm[q], d0 = q;
+      q++;
+      if (kind === 0) { [, q] = readLeb(wasm, q); }                            // function: type index
+      else if (kind === 1) { q++; const f = wasm[q++]; [, q] = readLeb(wasm, q); if (f & 1) { [, q] = readLeb(wasm, q); } }   // table
+      else if (kind === 2) { const f = wasm[q++]; [, q] = readLeb(wasm, q); if (f & 1) { [, q] = readLeb(wasm, q); } }        // memory
+      else if (kind === 3) { q += 2; }                                         // global: type, mutability
+      else if (kind === 4) { q++; [, q] = readLeb(wasm, q); }                  // tag
+      else { throw new Error('renameImport: unknown import kind ' + kind); }
+      if (mod === 'env' && kind === 0 && name === from && !done) { name = to; done = true; }
+      const m = Buffer.from(mod), n = Buffer.from(name);
+      entries.push(Buffer.concat([leb(m.length), m, leb(n.length), n, wasm.subarray(d0, q)]));
+    }
+    const body = Buffer.concat([leb(count)].concat(entries));
+    out.push(Buffer.from([2]), leb(body.length), body);
+    at = end;
+  }
+  if (!done) { throw new Error('renameImport: no env import ' + from); }
+  return Buffer.concat(out);
+}
+
+module.exports = { bytesOf, makePak, makeZip, sha256, retailInstall, customSection, withSection, renameImport };

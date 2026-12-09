@@ -42,7 +42,10 @@
 #              its hash (the demo's pak0 under another name) and one from
 #              a generated baseq2/pak1.pak (id's name) are refused ("Not
 #              sending ..."); one from a third party's pak and a loose file
-#              are sent; plain UDP players get all of them, as before
+#              are sent; program code (.wasm, .so, .dll, .dylib in any case,
+#              loose or in a third party's pak) is refused to the relay player
+#              ("program code ... is never sent"); plain UDP players get all
+#              of them, as before
 #   rejoin     a relay player leaves and connects again at once from the
 #              same room address and qport (a page leaving and joining
 #              again): the server gives it its old place (the zombie slot)
@@ -323,9 +326,37 @@ downloads_case() {
 	t_probe downloads-udp-id --timeout 10 --connect --download "$idfile" udp:127.0.0.1:27910
 	t_check "downloads: a plain UDP player still gets the file from the id-named pak" \
 		has "$probe_out" "^probe: download $idfile: sent, [0-9]+ bytes in the first chunk"
-	t_check "downloads: the server refused exactly the two id-pak files and the video and music file, to the relay player" \
+	t_check "downloads: the server refused exactly the two id-pak files and the video and music file to the relay player" \
 		test "$(grep -ac '^Not sending' "$sd/out.txt")" = 4
 	stop_server downloads
+	t_stop_pid "$relay_pid"
+	# program code, in a room of its own (a room has at most 8 members, and
+	# a probe that left keeps its place for a while)
+	home="$t_tmp/downloads-code-srv/.local/share/YamagiQ2/baseq2"
+	mkdir -p "$home/bin" "$home/code"
+	# in a third party's pak, and loose in the server's game directory
+	python3 "$root/tests/net/mkpak.py" "$home/thirdparty.pak" \
+		"mymod/game.wasm=3000" "code/LIBX.DyLib=2000" "code/libq.so.1=2000"
+	head -c 3000 /dev/urandom > "$home/bin/game.so"
+	head -c 3000 /dev/urandom > "$home/code/GAMEX86.DLL"
+	host_room downloads-code || return
+	local code_file
+	for code_file in mymod/game.wasm code/LIBX.DyLib code/libq.so.1 bin/game.so code/GAMEX86.DLL; do
+		t_probe "downloads-code-${code_file//\//-}" --relay "$R" --timeout 10 --connect --download "$code_file" "room:$code"
+		t_check "downloads: a relay player is refused program code: $code_file" \
+			has "$probe_out" "^probe: download $code_file: refused$"
+	done
+	t_check "downloads: the server says why for program code" \
+		has "$sd/out.txt" "^Not sending mymod/game\\.wasm to q2probe: program code \\(game modules, libraries\\) is never sent to relay players"
+	t_probe downloads-udp-code --timeout 10 --connect --download mymod/game.wasm udp:127.0.0.1:27910
+	t_check "downloads: a plain UDP player still gets a .wasm from the pak (unchanged)" \
+		has "$probe_out" "^probe: download mymod/game.wasm: sent, [0-9]+ bytes in the first chunk"
+	t_probe downloads-udp-so --timeout 10 --connect --download bin/game.so udp:127.0.0.1:27910
+	t_check "downloads: a plain UDP player still gets a loose .so (unchanged)" \
+		has "$probe_out" "^probe: download bin/game.so: sent, [0-9]+ bytes in the first chunk"
+	t_check "downloads: the server refused exactly the five program files to the relay player" \
+		test "$(grep -ac '^Not sending' "$sd/out.txt")" = 5
+	stop_server downloads-code
 	t_stop_pid "$relay_pid"
 }
 

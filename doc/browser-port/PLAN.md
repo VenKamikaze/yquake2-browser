@@ -1871,6 +1871,180 @@ sequential is safer.
        console's `Loading library:` and `Loaded game module:` lines say which
        module the engine used.
 
+### C8b. Custom mod game modules (the user's decision "Upload to play or host")
+
+- **Goal:** a player can upload a third-party mod's `game.wasm` with its
+  paks and files, play it alone or host it; before that code first runs the
+  page warns and runs it only on an explicit yes; joiners never download or
+  run game code.
+- **Files:** `src/backends/unix/system.c` (the engine's gate in
+  `Sys_GetGameAPI`), `CMakeLists.txt` (`generated/game-abi-list.h` from
+  `scripts/game-abi.txt`), `src/server/sv_user.c` (program code never sent to
+  relay players), `src/client/cl_download.c` (the client refuses `.wasm`,
+  any case), `web/mods.js` (new: the question, the permissions),
+  `web/data.js`, `web/dataui.js`, `web/page.js`, `web/lobby.js`,
+  `web/index.html`, `web/page.css`, `tests/web/mods.js` (new),
+  `tests/web/standins.js`, `tests/web/missing-import.sh`,
+  `tests/net/test-relay.sh`, `doc/browser-port/playing-online.md`.
+- **Implementation notes (C8b, as built):**
+  - **The engine decides (no time-of-check gap).** In the browser
+    `Sys_GetGameAPI` reads the module file once into memory, hashes it
+    (SHA-256), checks those bytes and writes them to
+    `/q2games/<sha256>.wasm` (outside the game's search paths), and
+    `dlopen`s that file in the same synchronous call. So the bytes checked
+    are the bytes loaded, and Emscripten's library cache (by name) can only
+    hold those bytes under that name. The checks: size (8 bytes to 8 MB:
+    Chromium compiles at most 8 MB of WebAssembly synchronously on the page
+    thread, measured: 7.9 MB loads, 8.1 MB does not; the official modules
+    are 0.2 to 0.7 MB), the imports (below), then trust: the SHA-256 must be
+    one of this site's modules (`Module.q2OfficialGames`, recorded by
+    `page.js` from the bytes it fetched itself: `baseq2/game.wasm` and the
+    addons') or one the player allowed (`Module.q2TrustedGames`, from
+    `web/mods.js`). Anything else (an upload not yet allowed, `game mymod`
+    on the console, a game directory from a menu) is refused before any of
+    its code runs: "Loading library: X was not run: it is program code from a
+    mod, not from this site (SHA-256 ...), and you have not allowed it to
+    run. The page asks you; if you allow it, start the map again." and the
+    page is told (`Module.q2GameRefused`), which then asks. An exact copy of
+    an official module's bytes counts as official (same code).
+  - **Imports: the game ABI only.** The old `web_missing_imports` accepted
+    any name the dynamic linker could resolve, and under `MAIN_MODULE=2`
+    `wasmImports` holds every JS library and `EM_JS` function too (SDL's and
+    WebGL's glue, the page's own `web_*` functions). Now an `env` function or
+    `GOT.func` global must be in `scripts/game-abi.txt` (compiled in as
+    `YQ2_GAME_ABI_LIST`) and linkable; the linker's own five imports
+    (`memory`, `__indirect_function_table`, `__stack_pointer`,
+    `__memory_base`, `__table_base`) are allowed with their kinds only; any
+    other import (`GOT.mem`, a tag, another module) is refused. The module
+    must export `GetGameAPI` and have a `dylink.0` section. A module failing
+    this is refused in plain words, with the names, and the player is not
+    asked (it could not run). The same check is `Module.q2CheckGameModule`
+    (installed by a constructor), which the data panel uses on upload.
+  - **Uploads (`web/data.js`).** Only `<moddir>/game.wasm` with `moddir`
+    matching `^[a-z0-9_]{1,32}$` (lower-cased, as the game names game
+    directories) and not `baseq2`, `ctf`, `xatrix`, `rogue` (nor under one);
+    a bare `game.wasm` (no folder) is refused ("a mod's program code must be
+    in the mod's own folder ... drop that folder, or a zip with the folder in
+    it"), as the page cannot tell which mod it belongs to. It must start
+    `\0asm` version 1, compile, be a side module with `GetGameAPI` and pass
+    the import check; at most 8 MB. Its SHA-256 is stored with it. Every
+    other program file (`.wasm` elsewhere, `.so`, `.so.N`, `.dll`, `.dylib`,
+    `.exe` in a folder, scripts, `.js`, `.html` ...) is never kept; a desktop
+    game library in a mod folder is named in the message ("program code for
+    a desktop computer"). `install()` checks again (`installable`), so a
+    stored record that slipped past could not reach `/q2/<official>/`. A
+    mod's loose files in the game's content folders (maps, models, sound,
+    pics, textures, env, sprites, players) are kept with its paks.
+  - **The question (`web/mods.js`, `<dialog id="consent">`).** A modal
+    `<dialog>` (`showModal`, so the rest of the page is inert) in the C7
+    design: "Run the mod X?", "This mod includes program code from
+    `X/game.wasm`, SHA-256 `<all 64 digits>`, not from this site. It runs
+    inside this page and can do anything this page can, including reading
+    your stored game data and talking to the network. Only continue if you
+    trust where it came from." Buttons **Cancel** (focused, and Escape) and
+    **Run this mod**; "Remember my choice for this exact file (you can take it
+    back under Game data)". Pointer lock is released when it opens, and keys
+    inside it never reach the game. Permission is per SHA-256: a session yes
+    is kept in memory for the visit, a remembered one in `localStorage`
+    (`yq2-allowed-games`: `{ sha256: { name, at } }`). Routes: **Play**
+    (`start()` asks before the game starts), **Host** (asks before the game
+    starts, or before the commands are sent to a running game), and the
+    console (the engine refuses, the page asks, and on a yes says "Start the
+    map again (for example: map demo1)"). A module the page refuses for its
+    imports or size is not asked about.
+  - **Data panel.** "Mods with their own program code": each mod with its
+    file count and size, `game.wasm` size and the first 12 digits of its
+    SHA-256, whether it runs without asking, **Ask again** and **Remove**
+    (removes its files and its permission); remembered permissions for code
+    no longer kept are listed apart. **Forget my game data** removes the mods
+    and all permissions too.
+  - **Lobby.** A custom directory with a `game.wasm` is a game (even without
+    paks), "X (a mod with its own code)", under **Play** and **Host**; its
+    maps include the base game's. Hosting sets `game "<dir>"` as for the
+    addons. A joiner gets the game directory from the host's server and loads
+    no module (the server runs the game).
+  - **Downloads.** The server (`SV_BeginDownload_f`) refuses `*.wasm`,
+    `*.so`, `*.so.N`, `*.dll`, `*.dylib` (by the last path component, any
+    case, any folder, loose or in any pak) to relay players (`NA_VNET`;
+    always in the browser): "Not sending X to P: program code (game
+    modules, libraries) is never sent to relay players." Plain UDP is
+    unchanged. The client's own filter (`CL_DownloadFilter`) gained `.wasm`
+    and is now case-insensitive (it had `.dll`, `.dylib`, `.lib`, `.so`, `.a`,
+    case-sensitive).
+  - **Security notes.** A side module shares the engine's linear memory and
+    indirect function table, so the import restriction is hygiene, not a
+    sandbox: a module that runs can call any table entry and read or write
+    anything, including the stored game data (IDBFS, MEMFS) and the relay
+    connection, and through them reach whatever the page can. The warning
+    says so. Within the ABI itself, the concerning exports are the file
+    functions (`fopen`, `fwrite`, `remove`, `rename`, `stat`: the game's
+    whole virtual file system, saves included), `getenv`, and `exit`/`abort`
+    (ends the page's game); the export list is otherwise the ABI plus
+    `main`. Consent cannot be granted by a mod or a link: only the page's
+    dialog writes it. No relay or third-party host is contacted for mods.
+  - **Tests added.** `tests/web/mods.js` (98 checks, four scenarios; the
+    stand-in mods are the build's own `baseq2/game.wasm` with a custom
+    section added, i.e. another SHA-256 and the same code, and one with its
+    `strtok` import renamed to the engine's JavaScript `web_exit_message`;
+    `standins.js` gained `withSection` and `renameImport`). `upload`: a mod's
+    folder as a zip is kept with its SHA-256 (another `.wasm` in it and a
+    text file are not), listed with name, size and short hash, offered by
+    Play; `baseq2/` and `ctf/` `game.wasm`, `.so`/`.dll`, a bare `game.wasm`,
+    a non-wasm file, a 9 MB module, a bad import and a folder name with a
+    space are refused in words; Remove. `play`: the question first, focus on
+    Cancel, the exact text with the full hash, Enter on Cancel and Escape run
+    nothing, Tab order, Run starts the mod (`game` is the mod's, the engine's
+    line names it), not remembered without the box, remembered with it
+    (next visit runs unasked), Ask again, a changed file asked again with its
+    hash, the old permission listed apart, Forget my game data clears both.
+    `console`: `game mymod` + `map demo1`: the engine refuses and says why,
+    the page asks (focus on Cancel), Escape keeps the game running, the next
+    `map` asks again, Run then "Start the map again" and the map plays; the
+    bad-import module is refused with its name and not asked about; a
+    changed module asked about; an exact copy of the site's module runs
+    unasked. `host`: Host offers the mod, asks first (Cancel: no room), Run:
+    the room is up with the mod's module and `game`; a joiner without the
+    mod plays in the mod's directory, loads no module and is asked nothing,
+    gets a file of the mod's pak from the host, its own game refuses a
+    `.wasm` and a `.dll`, `cmd download` of `code/evil.wasm`, `code/LIB.DLL`,
+    `mymod/game.wasm` and `game.wasm` is refused by the host (with the
+    reason), no program file on the joiner; hosting from a running game asks
+    first too. `tests/net/test-relay.sh` `downloads`: in a second room (a
+    room has 8 members and a probe that left keeps its place a while)
+    `mymod/game.wasm`, `code/LIBX.DyLib`, `code/libq.so.1` from a third
+    party's pak and loose `bin/game.so`, `code/GAMEX86.DLL` are refused to a
+    relay player, with the reason; plain UDP players still get them.
+  - **Failure proofs (broken in a copy, saw red, restored).** Engine gate
+    disabled (`web_game_trust` taken as "allowed", rebuilt): `mods.js
+    console` fails 8 (the module runs without the engine refusing; `play`
+    still passes because the page asks first, which is why the console
+    route is the engine's proof). The old import check (any name the linker
+    resolves): `upload` and `console` fail 6 (the `web_exit_message` module
+    is kept and loaded). `data.js`'s official-directory rule removed: 2
+    `upload` checks fail (`baseq2/game.wasm` and `ctf/game.wasm` are taken,
+    but `install()`'s second check still keeps them out of `/q2`); with that
+    check removed too, 4 fail (the base game's module is replaced). The
+    server's program-code refusal disabled: `test-relay.sh --only
+    downloads` fails 7, `mods.js host` fails 2 (the client's own filter and
+    the page still keep the joiner clean). Focus on Cancel removed (no
+    `autofocus`, no `focus()`): `play` fails 3 (focus on the checkbox).
+    Remembered permissions not loaded: `play` fails (the remembered mod asks
+    again and does not start).
+  - **Results (this tree).** `mods.js` 98; `lobby.js` x3: 240 each;
+    `netplay.js` 158; `smoke.js` 30; `gameload.js` 8 of 8;
+    `missing-import.sh` 5; `data.js` 114; `gamedata-table.js` 37;
+    `persist.js` 19; `keys.js` 29; `point320.js` 42; `test-relay.sh` (91
+    checks), `test-relay-errors.sh` (22), `test-native-unit.sh` (coopspawn,
+    fetch) pass; `check-game-abi.sh` OK on the four modules; `make -j4
+    WITH_SDL3=no` with and without `WITH_VNET` builds with no warnings (as at
+    the base commit); CMake 3.31.10 (venv) native with
+    `-DYQ2_BUILD_CLIENT=OFF` builds without warnings and `ctest` runs 5 of 5;
+    `scripts/build-wasm.sh` without warnings.
+  - **Not verified.** A real third-party mod built for this engine (none
+    exists yet; the stand-ins run the base game's code), screen readers on
+    the dialog, Firefox and Safari (Chromium only; their synchronous compile
+    limits may differ from Chromium's 8 MB).
+
 ### C9. Deployment guide, docs, release packaging, one-shot test runner
 
 - **Goal:** the user can deploy the page and their own relay (reachable only
@@ -1963,6 +2137,7 @@ Coordinator decisions (9 Dec 2026, during C2):
   its redistribution terms.
 - **Q7:** player-uploaded third-party `game.wasm` modules are not
   supported for now: only game modules built from this repository load.
+  (Superseded by the user's decision "Upload to play or host", C8b.)
 - **Q8:** packages may be installed in the (disposable) development
   container for tests; `scripts/setup.sh` records what the native build
   and its tests need, nothing assumes them.
@@ -1975,9 +2150,8 @@ Still open:
   owners need for CTF and the 3.20 content. May the page offer it for
   download (like the demo), or must retail owners upload it too? Its
   redistribution terms need checking either way.
-- **Q7, Q8:** decided for now, see above (Q7: the question of allowing
-  third-party `game.wasm` uploads with a warning, own tab only, stays open
-  for the user).
+- **Q7, Q8:** decided, see above (Q7 by the user: "Upload to play or
+  host", below and C8b).
 - **Q9. Windows native.** The Makefile's MinGW build gets the same vnet lines
   but cannot be built or tested here. Acceptable as "reviewed, untested", or
   should a MinGW cross toolchain be installed for a compile check?
@@ -1990,7 +2164,8 @@ Still open:
 - Sources: https://deponie.yamagi.org/quake2/idstuff/q2-3.20-x86-full-ctf.exe ; https://archive.org/download/q2-3.20-x86-full-ctf_202003/q2-3.20-x86-full-ctf.exe
 - File: 19,267,584 bytes, SHA-256 f82197c8c8089202a4b3a85d8833b0c2e827a709d205c760369407c212488baa
 - Contents: baseq2/pak1.pak 12,992,754; baseq2/pak2.pak 45,055; ctf/pak0.pak 12,101,005
-- Third-party game.wasm uploads: off for now (user).
+- Third-party game.wasm uploads: off for now (user). Replaced by the next decision.
+- Upload to play or host (user, C8b). A player may upload a third-party mod's `game.wasm` with its paks and files, to play it alone or host it. Before that custom code first runs, a warning asks, and the player must explicitly choose to continue (Cancel is the default). Joiners never download or run game code.
 - Windows: code review only; MinGW cross-compile as final wrap-up step (user).
 - Hosts refuse only id's paks (user, during C7). A relay player (`NA_VNET`; in the browser always) is refused a file only when it comes from an id pak: (a) a pak whose SHA-256 is in the engine's list (`fs_id_hashes` in `src/common/filesystem.c`), or (b) a pak with an id name in an id game directory (baseq2/pak0-2, ctf/pak0, xatrix/pak0, rogue/pak0). Hashing is lazy (first download request from a relay player) and cached per pak. Third-party paks' files and loose files are sent; plain UDP is unchanged. What a host shares is the host's responsibility (`doc/browser-port/playing-online.md`). The hash table is marked for extension: xatrix and rogue hashes are added in C8; no hashes are invented (retail pak0, xatrix, rogue are name-only for now).
   Refinement (review of C7): `video/` and `music/` are never sent to relay players, and in the browser no loose file is (the page's loose files are the player's id data). The engine also knows the retail paks by their documented MD5.

@@ -20,8 +20,14 @@
 //
 // The cache is an IndexedDB database of its own, "yq2-data" (not the game's home folder, which is IDBFS): store "files",
 // one record per file, key = its path below the data directory (baseq2/pak0.pak): { key, bytes (ArrayBuffer), size,
-// sha256 (of pak files), source: 'demo' | 'upload' | 'point320', storedAt }; store "meta": { key: 'demo', value:
-// the signature of the demo archive the files came from }.
+// sha256 (of pak files and mods' game.wasm), source: 'demo' | 'upload' | 'point320', storedAt }; store "meta": { key: 'demo',
+// value: the signature of the demo archive the files came from }.
+//
+// A mod's own program code (C8b): <mod>/game.wasm is kept only for a mod's folder (never baseq2, ctf, xatrix or rogue,
+// whose modules are this site's), with a folder name the game can use ([a-z0-9_], at most 32), if it is a WebAssembly
+// game module of at most 8 MB (Q2Data.MAX_MODULE) that imports only the game ABI; its SHA-256 is kept with it. The page
+// asks before it first runs (web/mods.js), and the engine runs it only then (src/backends/unix/system.c). Native
+// libraries (.so, .dll, .dylib) and any other program file are never kept.
 (function () {
   'use strict';
 
@@ -285,7 +291,8 @@
       volatile: true,
       get: function (k) { return Promise.resolve(files[k]); },
       put: function (rec) { files[rec.key] = rec; return Promise.resolve(); },
-      list: function () { return Promise.resolve(Object.keys(files).map(function (k) { return { path: k, size: files[k].size, source: files[k].source, storedAt: files[k].storedAt }; })); },
+      list: function () { return Promise.resolve(Object.keys(files).map(function (k) { return { path: k, size: files[k].size, source: files[k].source, storedAt: files[k].storedAt, sha256: files[k].sha256 }; })); },
+      del: function (k) { delete files[k]; return Promise.resolve(); },
       getMeta: function (k) { return Promise.resolve(meta[k]); },
       putMeta: function (k, v) { meta[k] = { key: k, value: v }; return Promise.resolve(); },
       clear: function () { files = {}; meta = {}; return Promise.resolve(); }
@@ -314,12 +321,13 @@
           var out = [], tx = db.transaction('files', 'readonly'), req = tx.objectStore('files').openCursor();
           req.onsuccess = function () {
             var c = req.result;
-            if (c) { out.push({ path: c.value.key, size: c.value.size, source: c.value.source, storedAt: c.value.storedAt }); c.continue(); }
+            if (c) { out.push({ path: c.value.key, size: c.value.size, source: c.value.source, storedAt: c.value.storedAt, sha256: c.value.sha256 }); c.continue(); }
           };
           tx.oncomplete = function () { resolve(out); };
           tx.onerror = tx.onabort = function () { reject(tx.error || new Error('database error')); };
         });
       },
+      del: function (k) { return run(db, 'files', 'readwrite', function (s) { return s.delete(k); }); },
       getMeta: function (k) { return run(db, 'meta', 'readonly', function (s) { return s.get(k); }); },
       putMeta: function (k, v) { return run(db, 'meta', 'readwrite', function (s) { return s.put({ key: k, value: v }); }); },
       clear: function () {
@@ -381,6 +389,17 @@
   function list(hooks) {
     return openStore(hooks).then(function (st) { return st.list(); }).then(function (out) {
       return out.sort(function (a, b) { return a.path < b.path ? -1 : 1; });
+    });
+  }
+  // Removes every kept file of one game directory (a mod: its program code, paks and files). Resolves the paths removed.
+  function removeDir(dir, hooks) {
+    dir = String(dir || '');
+    if (!MOD_DIR.test(dir) || own(GAME_DIRS, dir)) { return Promise.reject(DataError('refused', 'Only a mod\'s folder can be removed this way.')); }
+    return list(hooks).then(function (files) {
+      var gone = files.filter(function (f) { return f.path.indexOf(dir + '/') === 0; }).map(function (f) { return f.path; });
+      return openStore(hooks).then(function (st) {
+        return gone.reduce(function (p, k) { return p.then(function () { delete written[k]; return st.del(k); }); }, Promise.resolve());
+      }).then(function () { return gone; });
     });
   }
   function forgetAll(hooks) {
@@ -519,6 +538,15 @@
   var GAME_SUB = { players: 1, video: 1, music: 1 };
   var PAK_EXT = /\.(pak|pk3|pkz|pk2)$/i;
   var NAME_OK = /^[a-z0-9_.+ -]+$/;                   // the names the game's file system can use
+  // A mod with its own program code: its folder is the game directory "game <dir>" names (web/lobby.js takes the same).
+  var MOD_DIR = /^[a-z0-9_]{1,32}$/;
+  var MAX_MODULE = 8 * 1024 * 1024;                   // as the engine's (Chromium compiles at most 8 MB synchronously)
+  // Program files of any kind: never kept (a desktop game library, an installer, a script); game.wasm has its own rule.
+  var PROGRAM = /\.(wasm|so|dll|dylib|exe|com|bat|cmd|sh|js|mjs|html?|jar|app|msi|scr)$|\.so\.[0-9]/i;
+  var NATIVE = /^game[a-z0-9_]*\.(so|dll|dylib)$/i;      // a desktop game module (game.so, gamex86.dll, ...)
+  // A mod's loose files that are kept beside its program code: what the game loads from these folders, by extension.
+  var MOD_CONTENT = { maps: 1, models: 1, sound: 1, pics: 1, textures: 1, env: 1, sprites: 1, players: 1 };
+  var CONTENT_EXT = /\.(bsp|md2|sp2|wal|pcx|tga|png|jpg|wav|ogg)$/i;
 
   // Whether a path has a game directory (baseq2, ctf, xatrix, rogue) as a folder in it.
   function hasGameDir(rel) {
@@ -527,18 +555,31 @@
     return false;
   }
 
-  // Where a file of the player's goes, from its path in the folder or zip it came from: { path } or { skip: why }.
+  // Where a file of the player's goes, from its path in the folder or zip it came from: { path } or { skip: why } or
+  // { skip, problem: text } (a refusal worth telling the player).
   // A game directory in the path (baseq2, ctf, xatrix, rogue) says which game; a pak in some other folder of a pick that
-  // has game directories is a mod's (action/pak0.pak stays action/pak0.pak). A pak without any folder, or in a folder of any
-  // name when the pick has no game directory at all, is "bare": addFiles says what game it is from its hash or content.
-  // Only paks, players/, video/ and music/ are kept: the game's own program files, maps.lst and so on are not needed.
+  // has game directories is a mod's (action/pak0.pak stays action/pak0.pak), and so is one in a folder that holds a mod's
+  // own program code (modDirs: mymod/game.wasm makes mymod/pak0.pak a mod's pak). A pak without any folder, or in a folder
+  // of any name when the pick has neither, is "bare": addFiles says what game it is from its hash or content.
+  // Kept: paks, players/, video/ and music/, a mod's game.wasm (see the top) and the loose files of such a mod in the
+  // folders the game loads from (maps/, models/, ...). Not the game's own program files, maps.lst and so on.
   // pickHasGameDir: whether any file of the pick has a game directory in its path (see hasGameDir).
-  function targetFor(rel, pickHasGameDir) {
+  function targetFor(rel, pickHasGameDir, modDirs) {
     var parts = String(rel).replace(/\\/g, '/').split('/').filter(Boolean).map(function (p) { return p.toLowerCase(); });
     if (!parts.length || parts.some(function (p) { return p === '..' || p === '.'; })) { return { skip: 'a bad path' }; }
+    modDirs = modDirs || {};
     var gi = -1;
     for (var i = 0; i < parts.length - 1; i++) { if (own(GAME_DIRS, parts[i])) { gi = i; break; } }
     var last = parts[parts.length - 1];
+    var shown = parts.slice(-2).join('/');
+    if (last === 'game.wasm') { return moduleTarget(parts, gi, shown); }
+    if (PROGRAM.test(last)) {
+      // a desktop game module in a mod's folder deserves a word; anything else of the kind is simply not game data
+      if (NATIVE.test(last) && parts.length >= 2 && gi < 0) {
+        return { skip: 'a program', problem: shown + ' was not kept: it is program code for a desktop computer. This page runs only a mod\'s game.wasm, made for the browser.' };
+      }
+      return { skip: 'a program' };
+    }
     if (PAK_EXT.test(last)) {
       if (!NAME_OK.test(last)) { return { skip: 'a name the game cannot use' }; }
       if (gi >= 0) {
@@ -546,12 +587,22 @@
         if (rest.length !== 1) { return { skip: 'not Quake II data' }; }        // a pak in a folder below the game directory
         return { dir: parts[gi], path: parts[gi] + '/' + last, pak: true };
       }
-      if (pickHasGameDir && parts.length >= 2) {
+      if ((pickHasGameDir || own(modDirs, parts[parts.length - 2])) && parts.length >= 2) {
         var mod = parts[parts.length - 2];                                       // a mod's folder beside baseq2
         if (!NAME_OK.test(mod) || mod.charAt(0) === '.' || own(GAME_SUB, mod)) { return { skip: 'a name the game cannot use' }; }
         return { dir: mod, path: mod + '/' + last, pak: true, mod: true };
       }
       return { dir: '', path: last, pak: true, bare: true };
+    }
+    // a mod with its own code: its loose files in the folders the game loads from
+    if (gi < 0) {
+      for (var m = 0; m < parts.length - 2; m++) {
+        if (own(modDirs, parts[m]) && own(MOD_CONTENT, parts[m + 1])) {
+          var inMod = parts.slice(m + 1);
+          if (!CONTENT_EXT.test(last) || inMod.some(function (p) { return !NAME_OK.test(p) || p.charAt(0) === '.'; })) { return { skip: 'not Quake II data' }; }
+          return { dir: parts[m], path: parts[m] + '/' + inMod.join('/'), pak: false, mod: true };
+        }
+      }
     }
     var dir = gi >= 0 ? parts[gi] : '', rest2 = gi >= 0 ? parts.slice(gi + 1) : parts;
     if (rest2.length === 1) { return { skip: 'not Quake II data' }; }
@@ -564,6 +615,57 @@
       return { dir: dir, path: (dir || 'baseq2') + '/' + sub.join('/'), pak: false };
     }
     return { skip: 'not Quake II data' };
+  }
+
+  // Where a game.wasm goes: into its mod's folder (the folder it is in), never an official game's, never bare.
+  function moduleTarget(parts, gi, shown) {
+    var why;
+    if (parts.length < 2) {
+      why = 'game.wasm was not kept: a mod\'s program code must be in the mod\'s own folder (named like the mod, such as mymod/game.wasm). Pick or drop that folder, or a zip with the folder in it.';
+    } else if (gi >= 0 || own(GAME_DIRS, parts[parts.length - 2])) {
+      why = shown + ' was not kept: the game modules of Quake II and its addons (baseq2, ctf, xatrix, rogue) are this site\'s own and cannot be replaced. A mod\'s game.wasm goes into the mod\'s own folder.';
+    } else if (!MOD_DIR.test(parts[parts.length - 2])) {
+      why = shown + ' was not kept: a mod\'s folder name may have only letters, digits and _ (at most 32), as the game names its game directories.';
+    }
+    if (why) { return { skip: 'a program', problem: why }; }
+    var dir = parts[parts.length - 2];
+    return { dir: dir, path: dir + '/game.wasm', module: true, mod: true };
+  }
+
+  // The folders of a pick that hold a mod's own program code (dir/game.wasm, a folder name a mod can have).
+  function modDirsOf(items) {
+    var out = {};
+    items.forEach(function (it) {
+      var parts = String(it.rel).replace(/\\/g, '/').split('/').filter(Boolean).map(function (p) { return p.toLowerCase(); });
+      var t = parts.length >= 2 && parts[parts.length - 1] === 'game.wasm' ? moduleTarget(parts, hasGameDir(it.rel) ? 0 : -1, '') : null;
+      if (t && !t.skip) { out[t.dir] = true; }
+    });
+    return out;
+  }
+
+  // Checks a mod's game.wasm before it is kept: its size, the WebAssembly header, that it is a game module (a side module
+  // with GetGameAPI) and, when the game's engine has loaded (hooks.checkGame, Module.q2CheckGameModule), that it imports
+  // only the game ABI. Resolves '' (fine) or the reason in words. The engine checks all of it again before it loads one.
+  function checkModule(bytes, hooks, shown) {
+    var no = shown + ' was not kept: ';
+    if (bytes.length > MAX_MODULE) { return Promise.resolve(no + 'it is ' + mb(bytes.length) + ', and a game module may have at most ' + mb(MAX_MODULE) + ' (the most a browser compiles at once).'); }
+    var head = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0];
+    if (bytes.length < 8 || head.some(function (b, i) { return bytes[i] !== b; })) {
+      return Promise.resolve(no + 'it is not a WebAssembly module (it does not start as one: version 1, "\\0asm").');
+    }
+    if (typeof WebAssembly === 'undefined' || !WebAssembly.compile) { return Promise.resolve(no + 'this browser has no WebAssembly.'); }
+    return WebAssembly.compile(bytes).then(function (mod) {
+      if (!WebAssembly.Module.customSections(mod, 'dylink.0').length || WebAssembly.Module.exports(mod).every(function (e) { return e.name !== 'GetGameAPI'; })) {
+        return no + 'it is WebAssembly, but not a Quake II game module for this engine (it has no GetGameAPI, or is not built as a side module).';
+      }
+      var r = hooks && typeof hooks.checkGame === 'function' ? hooks.checkGame(bytes) : null;
+      if (r && r.problem === 'imports') {
+        return no + 'its code needs ' + (r.missing.length === 1 ? 'a function' : r.missing.length + ' functions') + ' that this engine does not give game modules (' +
+          nameList(r.missing, 4) + '), so it cannot run here.';
+      }
+      if (r && r.problem) { return no + 'it is not a game module this engine can load (' + (r.detail || r.problem) + ').'; }
+      return '';
+    }, function (e) { return no + 'it is damaged: the browser cannot compile it (' + describe(e) + ').'; });
   }
 
   // Items for addFiles: { rel (the path inside what was picked), size, read() -> Promise of Uint8Array }.
@@ -626,13 +728,16 @@
     progress = progress || noop;
     var plan = [], skipped = 0, skippedNames = [], problems = [];
     var pickHasGameDir = items.some(function (it) { return hasGameDir(it.rel); });
+    var modDirs = modDirsOf(items);
     items.forEach(function (it) {
-      var t = targetFor(it.rel, pickHasGameDir);
+      var t = targetFor(it.rel, pickHasGameDir, modDirs);
+      if (t.skip && t.problem) { if (problems.indexOf(t.problem) < 0) { problems.push(t.problem); } return; }
       if (t.skip) { skipped++; if (skippedNames.length < 4) { skippedNames.push(it.rel.split('/').pop()); } return; }
       plan.push({ it: it, t: t });
     });
     // pak0 first, so that a full disk leaves the most useful file
     plan.sort(function (a, b) { return (/(^|\/)pak0\./.test(b.t.path) ? 1 : 0) - (/(^|\/)pak0\./.test(a.t.path) ? 1 : 0); });
+    if (!plan.length && problems.length) { return Promise.reject(DataError('wrongfile', problems.join(' '))); }
     if (!plan.length) {
       return Promise.reject(DataError('wrongfile', 'None of these ' + (items.length === 1 ? 'is' : items.length + ' files is') + ' Quake II data' +
         (skippedNames.length ? ' (' + nameList(skippedNames) + ')' : '') + '. Pick the Quake II folder (or its baseq2 folder), the .pak files (pak0.pak is the one the game needs), or a .zip that holds them.'));
@@ -648,7 +753,12 @@
         progress({ phase: 'store', done: i, total: plan.length, text: 'Reading ' + t.path + ' (' + (i + 1) + ' of ' + plan.length + ')...' });
         return it.read().then(function (bytes) {
           var path = t.path, kind = 'file', hex = null, gate = Promise.resolve(true);
-          if (t.pak && /\.pak$/i.test(path)) {
+          if (t.module) {
+            gate = checkModule(bytes, hooks, t.path).then(function (why) {
+              if (why) { problems.push(why); return false; }
+              return sha256(bytes).then(function (sha) { hex = sha; kind = 'the program code of the mod ' + t.dir + ' (SHA-256 ' + sha.slice(0, 12) + '...)'; return true; });
+            });
+          } else if (t.pak && /\.pak$/i.test(path)) {
             var chk = inspectPak(bytes);
             if (!chk.ok) { problems.push(base + ' is not a usable Quake II pak: ' + chk.why + '.'); return; }
             gate = sha256(bytes).then(function (sha) {
@@ -766,12 +876,19 @@
   // Writes every kept file into FS below dataDir, one at a time (skipping what an earlier call already wrote and that has
   // not changed since). mkdirs(path) makes the folders. Resolves the list of what is kept.
   var written = {};
+  // Program code goes into the data directory only as a mod's own game.wasm (never over an official game's module).
+  function installable(path) {
+    var m = /^([^/]+)\/game\.wasm$/.exec(path);
+    if (m) { return MOD_DIR.test(m[1]) && !own(GAME_DIRS, m[1]); }
+    return !PROGRAM.test(path.split('/').pop());
+  }
   function install(FS, dataDir, mkdirs, hooks, progress) {
     progress = progress || noop;
     return list(hooks).then(function (files) {
       return files.reduce(function (p, f, i) {
         return p.then(function () {
           if (written[f.path] === f.storedAt) { return; }
+          if (!installable(f.path)) { console.warn('not installing ' + f.path + ': a program file that is not a mod\'s game.wasm'); return; }
           progress({ phase: 'install', done: i, total: files.length, text: 'Preparing ' + f.path + '...' });
           return getRecord(f.path, hooks).then(function (rec) {
             if (!rec) { return; }
@@ -787,7 +904,7 @@
 
   window.Q2Data = {
     loadDemo: loadDemo, addDemo: fromArchive, addFiles: addFiles, addPoint320: addPoint320, collect: collect, filesOfDrop: filesOfDrop,
-    install: install, list: list, forgetAll: forgetAll, askPersistent: askPersistent, getRecord: getRecord,
+    install: install, list: list, forgetAll: forgetAll, removeDir: removeDir, checkModule: checkModule, MAX_MODULE: MAX_MODULE, MOD_DIR: MOD_DIR, askPersistent: askPersistent, getRecord: getRecord,
     sha256: sha256, sha256js: sha256js, md5: md5, known: known, gameByContent: gameByContent, crc32: crc32, inspectPak: inspectPak, targetFor: targetFor, mb: mb, fmt: fmt,
     zip: { entries: zipEntries, extract: extract }, isVolatile: function () { return volatileStore; }, DataError: DataError, describe: describe,
     errorKinds: ['http', 'network', 'truncated', 'size', 'corrupt', 'nozip', 'nopak0', 'wrongfile', 'quota', 'storage', 'toobig', 'config', 'refused', 'cancelled']

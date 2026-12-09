@@ -574,12 +574,15 @@ static qboolean
 CL_DownloadFilter(const char *filename)
 {
 	size_t i;
+	/* program code is never downloaded (.wasm: the browser's game
+	   modules, doc/browser-port/PLAN.md C8b); in any case */
 	static const char *extensions[] = {
 		".dll",
 		".dylib",
 		".lib",
 		".so",
 		".a",
+		".wasm",
 		NULL,
 	};
 
@@ -591,7 +594,7 @@ CL_DownloadFilter(const char *filename)
 
 	for (i = 0; extensions[i]; i++)
 	{
-		if (strstr(filename, extensions[i]))
+		if (Q_strcasestr(filename, extensions[i]))
 		{
 			Com_Printf("Refusing to download a path containing '%s': %s\n", extensions[i], filename);
 			return true;

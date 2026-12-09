@@ -13,6 +13,10 @@
 // choices, invite links, the room panel, plain words for failures) are web/lobby.js's.
 // Pointer lock, Escape under it, browser keys, full screen and the audio unlock are adapted from
 // VenKamikaze/doomlegacy-browser web/page.js.
+// Game modules (C8b): the page records the SHA-256 of each module it fetched itself from this site (baseq2's, the official
+// addons') in Module.q2OfficialGames; the engine runs no other game.wasm unless the player allowed that exact one
+// (Module.q2TrustedGames, web/mods.js, which asks before a mod's own code first runs: when it is started from the page,
+// and when the engine refused it, Module.q2GameRefused).
 //
 // Test hooks, only with ?test=1, and ?test=1 acts only on a page served from this machine or when config.js has
 // testMode: true:
@@ -203,7 +207,10 @@
     onAbort: function (what) {
       stopHidden();
       finish('The game crashed: ' + describe(what) + '\nReload the page to try again.', true);
-    }
+    },
+    // SHA-256 -> path of the game modules this page fetched from its own site (the engine runs these, and the mods the
+    // player allowed: Module.q2TrustedGames, web/mods.js)
+    q2OfficialGames: {}
   };
   // Test pacing (fast=1): the page runs the game's frames itself, one per MessageChannel message, instead of one per
   // display frame (src/common/frame.c, Sys_WebFrame). Messages are not throttled in a hidden tab: later chunks wake
@@ -457,7 +464,11 @@
     return DATA_DIR + '/' + parts.join('/');
   }
 
-  var DATA_HOOKS = { idb: TEST ? (params.get('idb') || '') : '' };
+  var DATA_HOOKS = {
+    idb: TEST ? (params.get('idb') || '') : '',
+    // the engine's own check of a game module's imports (src/backends/unix/system.c), once the engine has loaded
+    checkGame: function (bytes) { return typeof Module.q2CheckGameModule === 'function' ? Module.q2CheckGameModule(bytes) : null; }
+  };
   var P320 = null;                      // a test page's own idea of the 3.20 .exe (q2Test.setPoint320)
 
   function showProgress(p) {
@@ -506,6 +517,16 @@
   // that is not WebAssembly just means "not offered": web/lobby.js offers an addon only with both its data and its
   // module, and a build without addons works as before.
   var ADDON_DIRS = ['ctf', 'xatrix', 'rogue'];
+  // The SHA-256 of a module the page fetched from this site, recorded as one of the site's own (see the top).
+  function sha256hex(bytes) {
+    if (window.Q2Data) { return Q2Data.sha256(bytes); }
+    return crypto.subtle.digest('SHA-256', bytes).then(function (d) {
+      return Array.prototype.map.call(new Uint8Array(d), function (x) { return (x < 16 ? '0' : '') + x.toString(16); }).join('');
+    });
+  }
+  function official(bytes, path) {
+    return sha256hex(bytes).then(function (hex) { Module.q2OfficialGames[hex] = path; });
+  }
   function hasPak(dir) {
     try { return FS.readdir(dir).some(function (n) { return /\.(pak|pk3)$/i.test(n); }); } catch (e) { return false; }
   }
@@ -520,7 +541,7 @@
         var b = new Uint8Array(buf);
         // a server answering a missing file with its home page is not a game module
         if (b.length < 8 || b[0] !== 0 || b[1] !== 0x61 || b[2] !== 0x73 || b[3] !== 0x6d) { console.warn(g + '/game.wasm is not a WebAssembly module: ' + g + ' is not offered'); return; }
-        FS.writeFile(dir + '/game.wasm', b);
+        return official(b, g + '/game.wasm').then(function () { FS.writeFile(dir + '/game.wasm', b); });
       }).catch(function (e) { console.warn('no game module for ' + g + ':', describe(e)); });
     }));
   }
@@ -542,7 +563,9 @@
     }
     return ready.then(function () {
       // The game module is part of the build, served next to the page.
-      return fetchBytes('baseq2/game.wasm', 'The game module').then(function (b) { FS.writeFile(DATA_DIR + '/baseq2/game.wasm', b); });
+      return fetchBytes('baseq2/game.wasm', 'The game module').then(function (b) {
+        return official(b, 'baseq2/game.wasm').then(function () { FS.writeFile(DATA_DIR + '/baseq2/game.wasm', b); });
+      });
     }).then(function () {
       var plain = plainFiles();
       if (plain) {
@@ -569,6 +592,21 @@
         return installKept();
       }).then(function () { dataIsIn(problem ? 'The demo could not be loaded: ' + problem : '', !!problem); });
     });
+  }
+
+  // For web/dataui.js: a mod was removed from the browser's copy (Q2Data.removeDir): out of the data directory too.
+  function rmTree(path) {
+    var st;
+    try { st = FS.stat(path); } catch (e) { return; }
+    if (FS.isDir(st.mode)) {
+      FS.readdir(path).forEach(function (n) { if (n !== '.' && n !== '..') { rmTree(path + '/' + n); } });
+      FS.rmdir(path);
+    } else { FS.unlink(path); }
+  }
+  function dataRemoved(dir) {
+    if (!FS || running || !/^[a-z0-9_]{1,32}$/.test(dir) || ['baseq2', 'ctf', 'xatrix', 'rogue'].indexOf(dir) >= 0) { return; }
+    rmTree(DATA_DIR + '/' + dir);
+    if (window.Q2Lobby) { Q2Lobby.dataReady(FS, DATA_DIR); }
   }
 
   // For web/dataui.js: more data was added (or all forgotten): put it into the data directory, then the state follows.
@@ -606,8 +644,21 @@
     } catch (e) { console.warn('could not create the audio context in the click:', e); }
   }
 
+  // Starts the game (the start button, or web/lobby.js). A mod's own program code first needs the player's yes
+  // (web/mods.js): resolves true once the game runs, false if it did not start.
   function start() {
-    if (running || ended || window.q2State !== 'ready') { return; }
+    if (running || ended || window.q2State !== 'ready') { return Promise.resolve(false); }
+    var game = window.Q2Lobby ? Q2Lobby.gameToRun() : '';
+    if (!game || !window.Q2Mods) { return Promise.resolve(launch()); }
+    startBtn.disabled = true;
+    return Q2Mods.gate(FS, DATA_DIR, game).then(function (ok) {
+      startBtn.disabled = false;
+      if (!ok) { if (!startBtn.hidden) { startBtn.focus(); } return false; }
+      return launch();
+    }, function (e) { startBtn.disabled = false; showStatus('The mod could not be checked: ' + describe(e), true); return false; });
+  }
+  function launch() {
+    if (running || ended || window.q2State !== 'ready') { return false; }
     startBtn.hidden = true;
     overlay.hidden = true;
     helpEl.hidden = false;
@@ -627,10 +678,11 @@
     try {
       Module.callMain(gameArgs().concat(lobbyArgs));
     } catch (e) {
-      if (e === 'unwind') { return; }                       // the main loop took over, as it should
-      if (e && e.name === 'ExitStatus') { return; }         // exit(), reported by onExit
+      if (e === 'unwind') { return true; }                  // the main loop took over, as it should
+      if (e && e.name === 'ExitStatus') { return true; }    // exit(), reported by onExit
       finish('The game could not start: ' + describe(e), true);
     }
+    return true;
   }
   startBtn.addEventListener('click', start);
 
@@ -800,6 +852,8 @@
       get pacing() { return Module.q2Pacing ? Module.q2Pacing.how : 'frame'; },   // 'message' with fast=1
       get pacedFrames() { return Module.q2Pacing ? Module.q2Pacing.frames : 0; },
       start: start,
+      // SHA-256 -> path of this site's own game modules as the page recorded them (the engine runs these)
+      get officialGames() { return Object.assign({}, Module.q2OfficialGames); },
       readFile: function (name) { try { return FS.readFile(name); } catch (e) { return null; } },
       writeFile: function (name, bytes) { FS.writeFile(name, bytes); },
       listFiles: function (dir) { return FS.readdir(dir).filter(function (n) { return n !== '.' && n !== '..'; }); },
@@ -824,11 +878,28 @@
 
   // ---- Online games (web/lobby.js) --------------------------------------------------------------------
 
+  // A mod's own program code: the player is asked before it first runs (web/mods.js). The engine refuses a module it was
+  // not allowed to run, and says so here.
+  var modSay = document.getElementById('modsay');
+  if (window.Q2Mods) {
+    Q2Mods.init({
+      module: Module, running: function () { return running; }, canvas: canvas,
+      // plain words about a mod: on the start screen's status line, or under the picture while the game runs
+      say: function (text, isError) {
+        if (!running) { if (text) { showStatus(text, isError); } return; }
+        modSay.textContent = text || '';
+        modSay.className = isError ? 'trouble' : '';
+        modSay.hidden = !text;
+      }
+    });
+    Module.q2GameRefused = function (info) { Q2Mods.refused(info, FS, DATA_DIR); };
+  }
   if (window.Q2Lobby) {
-    Q2Lobby.init({ relay: NET.relay, note: NET.note, start: start, started: function () { return running; }, module: Module });
+    Q2Lobby.init({ relay: NET.relay, note: NET.note, start: start, started: function () { return running; }, module: Module,
+      gate: function (game) { return window.Q2Mods ? Q2Mods.gate(FS, DATA_DIR, game) : Promise.resolve(true); } });
   }
   if (window.Q2DataUI) {
-    Q2DataUI.init({ config: CONFIG, hooks: DATA_HOOKS, changed: dataChanged, running: function () { return running; }, point320: function () { return P320; },
+    Q2DataUI.init({ config: CONFIG, hooks: DATA_HOOKS, changed: dataChanged, removed: dataRemoved, running: function () { return running; }, point320: function () { return P320; },
       online: function () { return !!NET.relay; }, persist: function () { return PERSIST; } });
   }
 

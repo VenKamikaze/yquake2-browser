@@ -69,15 +69,21 @@
           <h2>Kept in this browser</h2>
           <ul id="datalist"></ul>
         </div>
+        <div id="modbox" hidden>
+          <h2>Mods with their own program code</h2>
+          <p class="note">The page asks before a mod's code first runs. A mod you allowed to run without asking can be asked about again here.</p>
+          <ul id="modlist"></ul>
+        </div>
         <div id="dropzone" role="group" aria-labelledby="dropheading">
           <h2 id="dropheading">Use your own Quake II files</h2>
           <p>Drop the Quake II folder, its <code>.pak</code> files (<code>.pk3</code> too) or a <code>.zip</code> on this page, or choose them. Quake II needs <code>pak0.pak</code> from the <code>baseq2</code> folder.</p>
+          <p>A mod: its folder (or a <code>.zip</code> of it), with its paks and, if it has one, its <code>game.wasm</code> built for the browser. Its program code runs only if you allow it.</p>
           <p class="row">
             <button id="pickfolder" type="button">Choose a folder</button>
             <button id="pickfiles" type="button">Choose files or a zip</button>
           </p>
           <input id="folderinput" type="file" webkitdirectory multiple hidden>
-          <input id="fileinput" type="file" multiple accept=".pak,.pk3,.pkz,.zip,.exe,.ogg" hidden>
+          <input id="fileinput" type="file" multiple accept=".pak,.pk3,.pkz,.zip,.exe,.ogg,.wasm" hidden>
         </div>
         <div id="point320box" hidden>
           <h2>Capture the Flag and the 3.20 files</h2>
@@ -93,7 +99,7 @@
         <p class="row">
           <button id="forgetbtn" type="button" class="danger" hidden>Forget my game data</button>
         </p>
-        <p id="forgetask" role="group" hidden>Remove every game file this page keeps? The demo downloads again next time; your own files must be added again. Saved games stay.
+        <p id="forgetask" role="group" hidden>Remove every game file this page keeps, mods included, and every permission to run a mod's code? The demo downloads again next time; your own files must be added again. Saved games stay.
           <button id="forgetyes" type="button" class="danger">Yes, forget them</button>
           <button id="forgetno" type="button">Keep them</button></p>
       </div>
@@ -111,16 +117,31 @@
 </section>
 <div id="netrow">
   <p id="netsay" hidden role="alert"></p>
+  <p id="modsay" hidden role="alert"></p>
   <p id="net" role="status" aria-live="polite" hidden></p>
   <button id="fullscreen" type="button" hidden>Full screen (F11)</button>
   <button id="onlinegame" type="button" hidden>Host or join an online game</button>
 </div>
+<dialog id="consent" class="plate" aria-labelledby="consenthead" aria-describedby="consentwhat">
+  <h2 id="consenthead">Run the mod <span id="consentmod"></span>?</h2>
+  <div id="consentwhat">
+    <p>This mod includes program code from <code id="consentfile"></code>, SHA-256 <code id="consenthash" class="hash"></code>, not from this site.</p>
+    <p>It runs inside this page and can do anything this page can, including reading your stored game data and talking to the network.</p>
+    <p class="warn">Only continue if you trust where it came from.</p>
+  </div>
+  <p><label><input id="consentremember" type="checkbox"> Remember my choice for this exact file (you can take it back under Game data)</label></p>
+  <p class="row">
+    <button id="consentcancel" type="button" autofocus>Cancel</button>
+    <button id="consentrun" type="button" class="danger">Run this mod</button>
+  </p>
+</dialog>
 <p id="help" hidden>Click the picture to capture the mouse. Escape opens the menu, the key left of 1 the console.</p>
 <p id="testinfo" hidden></p>
 <script src="config.js"></script>
 <script src="gamedata.js"></script>
 <script src="data.js"></script>
 <script src="dataui.js"></script>
+<script src="mods.js"></script>
 <script src="lobby.js"></script>
 <script src="page.js"></script>
 </body>
