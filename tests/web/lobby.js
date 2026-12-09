@@ -703,8 +703,9 @@ async function hiddenClick(sc) {
     check(await host.ev(() => document.hidden), 'the page is hidden from the click on');
     const ok = await waitFor(async () => { const s = await host.stats(); return s && s.clState === CA_ACTIVE && s.clServerFrame > 0 ? s : null; }, 45000);
     check(!!ok, `${sc.button === 'joinbtn' ? 'the joiner' : 'the host'}'s own player got into the game while the page was hidden`);
-    const hidden = await host.ev(() => window.q2Test.hidden);
-    check(!!hidden && hidden.passes > 0 && (await host.ev(() => window.q2Test.stats.frames)) === hidden.passes, `the game ran in hidden passes only (${hidden && hidden.passes} passes, no animation frame)`);
+    // both counts at once (a hidden pass between two reads would make them differ)
+    const hidden = await host.ev(() => Object.assign(window.q2Test.hidden || {}, { frames: window.q2Test.stats.frames }));
+    check(!!hidden && hidden.passes > 0 && hidden.frames === hidden.passes, `the game ran in hidden passes only (${hidden && hidden.passes} passes, ${hidden && hidden.frames} frames: no animation frame)`);
     if (sc.button === 'hostbtn') {
       const code = await waitFor(async () => { const n = await host.net(); return n && n.room; }, 10000);
       check(!!code, `the hidden host has a room, announced once its player was in (${code})`);
