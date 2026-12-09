@@ -888,6 +888,11 @@ void Sys_RedirectStdout(void);
 void Sys_SetHighDPIMode(void);
 #endif
 
+// Browser only (frame.c): one pass of the main loop
+#ifdef __EMSCRIPTEN__
+void Sys_WebFrame(void);
+#endif
+
 // misc.c
 const char *Sys_GetBinaryDir(void);
 void Sys_SetupFPU(void);

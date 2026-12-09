@@ -26,7 +26,7 @@
  * into this module, and checks that symbols defined both here and in the
  * game stay separate. Prints "gameload: PASS" or "gameload: FAIL ...".
  *
- * Run by gameload.test.js, which puts game.wasm into the file system.
+ * Run by tests/web/gameload.js, which puts game.wasm into the file system.
  *
  * =======================================================================
  */
@@ -38,8 +38,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../../../src/common/header/shared.h"
-#include "../../../src/game/header/game.h"
+#include "../../src/common/header/shared.h"
+#include "../../src/game/header/game.h"
 
 /* Same names as globals of the game. The game must keep its own. */
 Q2_DLL_EXPORTED cvar_t *maxclients;

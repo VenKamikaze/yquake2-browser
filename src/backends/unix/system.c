@@ -45,6 +45,10 @@
 #include <mach/mach.h>
 #endif
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 #include "../../common/header/common.h"
 #include "../../common/header/glob.h"
 
@@ -72,18 +76,44 @@ void setCustomCfgDir(const char* dir)
 	user_cfgdir = true;
 }
 
+#ifdef __EMSCRIPTEN__
+/* The end of the game in a browser: what the page shows comes from
+   Module.q2ExitMessage (the error, if any) and Module.onExit (the exit
+   status; the page then writes the config and saved games to IndexedDB
+   and shows its end state). */
+EM_JS(void, web_exit_message, (const char *msg), {
+	Module.q2ExitMessage = UTF8ToString(msg);
+});
+
+static YQ2_ATTR_NORETURN void
+Sys_WebExit(int code, const char *msg)
+{
+	web_exit_message(msg);
+
+	/* Stop the main loop and end the runtime, even though the main
+	   loop (and maybe SDL) asked to keep it alive: only then does
+	   exit() reach the page. */
+	emscripten_cancel_main_loop();
+	emscripten_force_exit(code);
+
+	exit(code); /* not reached */
+}
+#endif
+
 void
 Sys_Error(const char *error, ...)
 {
 	va_list argptr;
 	char string[1024];
 
+#ifndef __EMSCRIPTEN__
 	/* change stdin to blocking */
 	if (fcntl(fileno(stdin), F_SETFL, fcntl(0, F_GETFL, 0) & ~FNDELAY))
 	{
 		Com_Printf("%s: change stdin to blocking %s\n",
 			__func__, strerror(errno));
 	}
+#endif
 
 
 #ifndef DEDICATED_ONLY
@@ -95,6 +125,10 @@ Sys_Error(const char *error, ...)
 	vsnprintf(string, 1024, error, argptr);
 	va_end(argptr);
 	fprintf(stderr, "Error: %s\n", string);
+
+#ifdef __EMSCRIPTEN__
+	Sys_WebExit(1, string);
+#endif
 
 	exit(1);
 }
@@ -113,13 +147,19 @@ Sys_Quit(void)
 	}
 
 	Qcommon_Shutdown();
+#ifndef __EMSCRIPTEN__
 	if (fcntl(fileno(stdin), F_SETFL, fcntl(0, F_GETFL, 0) & ~FNDELAY))
 	{
 		Com_Printf("%s: change stdin to blocking %s\n",
 			__func__, strerror(errno));
 	}
+#endif
 
 	printf("------------------------------------\n");
+
+#ifdef __EMSCRIPTEN__
+	Sys_WebExit(0, "");
+#endif
 
 	exit(0);
 }
@@ -169,6 +209,11 @@ Sys_ConsoleInput(void)
 	int len;
 	fd_set fdset;
 	struct timeval timeout;
+
+#ifdef __EMSCRIPTEN__
+	/* No terminal in a browser. */
+	return NULL;
+#endif
 
 	if (!dedicated || !dedicated->value)
 	{
@@ -406,6 +451,57 @@ Sys_FindClose(void)
 
 /* ================================================================ */
 
+#ifdef __EMSCRIPTEN__
+/* Emscripten's dlopen() doesn't fail when a side module imports a
+   function the main module doesn't have: the first call of it fails
+   later with a JavaScript TypeError that names nothing. So before
+   dlopen() the imports of the module are compared with what this
+   engine provides (scripts/game-abi.txt; check-game-abi.sh does the
+   same at build time). Writes the names of the missing symbols,
+   separated by spaces, into 'out' and returns their number (0: all
+   there, -1: the file couldn't be read as WebAssembly, -2: this build
+   has no symbol table to check against). */
+EM_JS(int, web_missing_imports, (const char *path, char *out, int outlen), {
+	if (typeof wasmImports === 'undefined' || typeof GOT === 'undefined') {
+		return -2;
+	}
+	var mod;
+	try {
+		mod = new WebAssembly.Module(FS.readFile(UTF8ToString(path)));
+	} catch (e) {
+		stringToUTF8(String(e && e.message || e), out, outlen);
+		return -1;
+	}
+	/* What a side module may import without the main module exporting
+	   it: the dynamic linker provides these. */
+	var runtime = ['memory', '__indirect_function_table', '__stack_pointer',
+		'__memory_base', '__table_base'];
+	var defined = function (name) {
+		var f = wasmImports[name];
+		return !!f && !f.stub;
+	};
+	var missing = [];
+	WebAssembly.Module.imports(mod).forEach(function (imp) {
+		var ok;
+		if (runtime.indexOf(imp.name) >= 0) {
+			ok = true;
+		} else if (imp.module === 'GOT.mem') {
+			/* Data of the main module, known only if exported. */
+			ok = !!GOT[imp.name] && GOT[imp.name].value != -1;
+		} else {
+			/* Functions (env and GOT.func), and anything else such
+			   as the __c_longjmp tag of a module using setjmp. */
+			ok = defined(imp.name);
+		}
+		if (!ok && missing.indexOf(imp.name) < 0) {
+			missing.push(imp.name);
+		}
+	});
+	stringToUTF8(missing.join(' '), out, outlen);
+	return missing.length;
+});
+#endif
+
 void
 Sys_UnloadGame(void)
 {
@@ -467,6 +563,32 @@ Sys_GetGameAPI(void *parms)
 
 		fclose(fp);
 
+#ifdef __EMSCRIPTEN__
+		{
+			char missing[1024];
+			int n = web_missing_imports(name, missing, sizeof(missing));
+
+			if (n == -2)
+			{
+				Com_DPrintf("%s: can't check the imports of %s in this build\n",
+					__func__, name);
+			}
+			else if (n == -1)
+			{
+				Com_Printf("Loading library: %s: not a WebAssembly module: %s\n",
+					name, missing);
+				return NULL;
+			}
+			else if (n > 0)
+			{
+				Com_Printf("Loading library: %s needs %d symbol%s this engine "
+					"doesn't export (see scripts/game-abi.txt): %s\n",
+					name, n, n == 1 ? "" : "s", missing);
+				return NULL;
+			}
+		}
+#endif
+
 #ifdef USE_SANITIZER
 		game_library = dlopen(name, RTLD_NOW | RTLD_NODELETE);
 #else
@@ -475,7 +597,12 @@ Sys_GetGameAPI(void *parms)
 
 		if (game_library)
 		{
+#ifdef __EMSCRIPTEN__
+			/* The page and the tests read which module was loaded. */
+			Com_Printf("Loaded game module: %s\n", name);
+#else
 			Com_MDPrintf("Loading library: %s\n", name);
+#endif
 			break;
 		}
 		else

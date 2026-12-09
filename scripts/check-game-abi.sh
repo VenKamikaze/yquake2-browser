@@ -2,11 +2,11 @@
 #
 # Checks that a game module (game.wasm, an Emscripten side module) imports
 # nothing but what the engine's main module exports, i.e. the symbols in
-# stuff/emscripten/game-abi.txt. A module failing this check can't be
+# scripts/game-abi.txt. A module failing this check can't be
 # loaded by quake2.wasm: either add the missing C library functions to
 # game-abi.txt and rebuild the engine, or don't use them in the game.
 #
-#   stuff/emscripten/check-game-abi.sh [game.wasm [game-abi.txt]]
+#   scripts/check-game-abi.sh [game.wasm [game-abi.txt]]
 #
 # Defaults: build-web/release/baseq2/game.wasm and the game-abi.txt next to
 # this script. Needs node (emsdk has one); set NODE to use another binary.
@@ -14,7 +14,7 @@
 set -eu
 
 dir="$(cd "$(dirname "$0")" && pwd)"
-root="$(cd "$dir/../.." && pwd)"
+root="$(cd "$dir/.." && pwd)"
 game="${1:-$root/build-web/release/baseq2/game.wasm}"
 abi="${2:-$dir/game-abi.txt}"
 NODE="${NODE:-node}"

@@ -27,6 +27,10 @@
 #include "header/common.h"
 #include <setjmp.h>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 cvar_t *developer;
 cvar_t *modder;
 cvar_t *timescale;
@@ -164,6 +168,96 @@ Qcommon_Buildstring(void)
 	printf("Architecture: %s\n", YQ2ARCH);
 }
 
+#ifdef __EMSCRIPTEN__
+/* The browser can't run an endless loop: the page must get control
+   back after every frame. So the main loop is a function the browser
+   calls, Sys_WebFrame(), and it's the only per-frame entry point. It
+   is called once per display frame (requestAnimationFrame) and, in
+   later chunks, also by the page to run a pass while the tab is hidden
+   (a network game must keep going then). No ASYNCIFY: nothing in Quake
+   II waits in a loop besides the main loop. */
+
+/* A frame never accounts for more than this much time. After a long
+   gap (a hidden or frozen tab, a slow load) the server and the client
+   then continue where they were instead of bursting through the
+   missed frames. */
+#define WEB_MAX_FRAME_USEC 250000
+
+static long long web_oldtime;
+
+void
+Sys_WebFrame(void)
+{
+	long long newtime = Sys_Microseconds();
+	long long usec = newtime - web_oldtime;
+
+	if (usec > WEB_MAX_FRAME_USEC)
+	{
+		usec = WEB_MAX_FRAME_USEC;
+	}
+	else if (usec < 0)
+	{
+		usec = 0;
+	}
+
+	web_oldtime = newtime;
+
+	// Save global time for network- and input code.
+	curtime = (int)(newtime / 1000ll);
+
+	Qcommon_Frame((int)usec);
+}
+
+/* Test pacing (the page's ?test=1&fast=1, Module.q2Fast): the main
+   loop runs from messages through a MessageChannel instead of display
+   frames, as fast as the page allows. Messages aren't throttled in
+   hidden tabs, so this is also the mechanism of the hidden passes.
+   Emscripten's "setImmediate" main loop timing is used with its
+   scheduling function replaced. Returns 1 if the page asked for it. */
+EM_JS(int, web_fast_pacing, (void), {
+	if (!Module.q2Fast) {
+		return 0;
+	}
+	if (typeof MainLoop === 'undefined') {
+		err('fast pacing: no MainLoop in this build, using display frames');
+		return 0;
+	}
+	var ch = new MessageChannel();
+	var queue = [];
+	ch.port1.onmessage = function () {
+		var f = queue.shift();
+		if (f) {
+			f();
+		}
+	};
+	MainLoop.setImmediate = function (f) {
+		queue.push(f);
+		ch.port2.postMessage(0);
+	};
+	Module.q2Pacing = 'message';
+	return 1;
+});
+
+static void
+Qcommon_Mainloop(void)
+{
+	web_oldtime = Sys_Microseconds();
+
+	if (web_fast_pacing())
+	{
+		emscripten_set_main_loop(Sys_WebFrame, 0, 0);
+		emscripten_set_main_loop_timing(EM_TIMING_SETIMMEDIATE, 0);
+		/* Like the last argument 1 of emscripten_set_main_loop():
+		   main() doesn't return. */
+		emscripten_exit_with_live_runtime();
+	}
+	else
+	{
+		/* Never returns. */
+		emscripten_set_main_loop(Sys_WebFrame, 0, 1);
+	}
+}
+#else
 static void
 Qcommon_Mainloop(void)
 {
@@ -214,6 +308,7 @@ Qcommon_Mainloop(void)
 		oldtime = newtime;
 	}
 }
+#endif /* __EMSCRIPTEN__ */
 
 void Qcommon_ExecConfigs(qboolean gameStartUp)
 {
@@ -557,8 +652,10 @@ Qcommon_Frame(int usec)
 		Cvar_SetValue("cl_maxfps", 250);
 	}
 
-	// Calculate target and renderframerate.
-	if (R_IsVSyncActive())
+	// Calculate target and renderframerate. A refresh rate of 0
+	// is unknown (always so in a browser, which paces the frames
+	// itself): then vid_maxfps applies, as without vsync.
+	if (R_IsVSyncActive() && GLimp_GetRefreshRate() > 0)
 	{
 		float refreshrate = GLimp_GetRefreshRate();
 

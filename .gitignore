@@ -9,3 +9,6 @@
 # demo data) are covered by /build*/ above. Never commit game data.
 *.pak
 *.pkz
+
+# Test data from scripts/fetch-test-data.sh (Quake II demo). Never commit it.
+/testdata/

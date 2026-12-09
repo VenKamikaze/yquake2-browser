@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- The page around the browser build. Structure adapted from doomlegacy-browser web/index.html. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yamagi Quake II</title>
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<main id="stage">
+  <canvas id="canvas" width="640" height="480" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+  <div id="overlay" role="status">
+    <h1>Yamagi Quake II</h1>
+    <progress id="progress" max="100" value="0" hidden></progress>
+    <p id="status">Loading...</p>
+    <button id="start" type="button" hidden>Click to start</button>
+    <button id="reload" type="button" hidden>Reload the page</button>
+  </div>
+</main>
+<p id="help" hidden>Click the picture to capture the mouse. Escape opens the menu, the key left of 1 the console.</p>
+<p id="testinfo" hidden></p>
+<script src="config.js"></script>
+<script src="page.js"></script>
+</body>
+</html>

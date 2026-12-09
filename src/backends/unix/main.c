@@ -42,8 +42,10 @@ void setCustomCfgDir(const char* dir);
 int
 main(int argc, char **argv)
 {
+#ifndef __EMSCRIPTEN__
 	// register signal handler
 	registerHandler();
+#endif
 
 	// Setup FPU if necessary
 	Sys_SetupFPU();
@@ -111,7 +113,7 @@ main(int argc, char **argv)
 		}
 	}
 
-#ifndef __HAIKU__
+#if !defined(__HAIKU__) && !defined(__EMSCRIPTEN__)
 	/* Prevent running Quake II as root. Only very mad
 	   minded or stupid people even think about it. :) */
 	if (getuid() == 0)
@@ -124,6 +126,9 @@ main(int argc, char **argv)
 	}
 #endif
 
+	/* A browser has no users (getuid() is always 0 there), no
+	   signals and no stdin. */
+#ifndef __EMSCRIPTEN__
 	// Enforce the real UID to prevent setuid crap
 	if (getuid() != geteuid())
 	{
@@ -134,16 +139,19 @@ main(int argc, char **argv)
 
 		return 1;
 	}
+#endif
 
 	// enforce C locale
 	setenv("LC_ALL", "C", 1);
 
+#ifndef __EMSCRIPTEN__
 	/// Do not delay reads on stdin
 	if (fcntl(fileno(stdin), F_SETFL, fcntl(fileno(stdin), F_GETFL, NULL) | FNDELAY))
 	{
 		Com_Printf("%s: change stdin to nodeleay %s\n",
 			__func__, strerror(errno));
 	}
+#endif
 
 	// Initialize the game.
 	// Never returns.

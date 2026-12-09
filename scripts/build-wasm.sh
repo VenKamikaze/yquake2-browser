@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Builds the browser version of Yamagi Quake II into build-web/release/:
+#
+#   quake2.{js,wasm}       engine (client, server, GLES3 renderer built in)
+#   baseq2/game.wasm       game module (side module, loaded with dlopen)
+#   index.html, page.js,   the page, copied from web/ (scripts/serve-wasm.sh
+#   page.css, config.js    serves the directory)
+#
+# and the game ABI test into build-web/test/gameload.{js,wasm}
+# (node tests/web/gameload.js).
+#
+#   scripts/build-wasm.sh [extra CMake configure arguments]
+#   scripts/build-wasm.sh clean        # remove the build directory
+#
+# Run scripts/setup-emsdk.sh once before. Environment:
+#   DEPS_DIR   as for setup-emsdk.sh (default: <repo>/build-deps)
+#   BUILD_DIR  build directory (default: <repo>/build-web)
+#   JOBS       parallel jobs (default: the number of CPUs)
+#
+# web/config.js is copied too: a deployed site edits its own copy, not
+# build-web/release/config.js, which every build overwrites.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEPS_DIR="${DEPS_DIR:-$root/build-deps}"
+BUILD_DIR="${BUILD_DIR:-$root/build-web}"
+
+case "${1:-}" in
+	-h|--help) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d;s/^# \{0,1\}//'; exit 0 ;;
+	clean) rm -rf "$BUILD_DIR"; echo "build-wasm.sh: removed $BUILD_DIR"; exit 0 ;;
+esac
+
+if [ ! -f "$DEPS_DIR/env.sh" ]; then
+	echo "build-wasm.sh: $DEPS_DIR/env.sh not found, run scripts/setup-emsdk.sh first" >&2
+	exit 1
+fi
+
+# shellcheck source=/dev/null
+source "$DEPS_DIR/env.sh"
+
+emcmake cmake -S "$root" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release "$@"
+cmake --build "$BUILD_DIR" -j "${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}"
+
+# The page. Copied, not linked: the release directory is what gets deployed.
+cp "$root"/web/*.html "$root"/web/*.js "$root"/web/*.css "$BUILD_DIR/release/"
+echo "build-wasm.sh: built $BUILD_DIR/release (serve it with scripts/serve-wasm.sh)"

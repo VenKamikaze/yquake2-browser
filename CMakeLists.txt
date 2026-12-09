@@ -89,7 +89,7 @@ if(EMSCRIPTEN)
 	set(SOFT_RENDERER OFF)
 	set(XDG_SUPPORT OFF)
 
-	# Main module flavour: 2 exports only stuff/emscripten/game-abi.txt,
+	# Main module flavour: 2 exports only scripts/game-abi.txt,
 	# 1 exports everything (for size comparisons only).
 	set(YQ2_EM_MAIN_MODULE "2" CACHE STRING "Emscripten MAIN_MODULE mode (2 or 1)")
 
@@ -786,8 +786,10 @@ set(SOFT-Header
 
 if(EMSCRIPTEN)
 	# The main module exports the C library functions a game module may
-	# import (stuff/emscripten/game-abi.txt) and main().
-	set(yquake2EmGameABI ${CMAKE_SOURCE_DIR}/stuff/emscripten/game-abi.txt)
+	# import (scripts/game-abi.txt) and main().
+	# YQ2_EM_GAME_ABI exists for a test (tests/web/missing-import.sh).
+	set(YQ2_EM_GAME_ABI ${CMAKE_SOURCE_DIR}/scripts/game-abi.txt CACHE FILEPATH "List of the symbols the engine exports to game modules")
+	set(yquake2EmGameABI ${YQ2_EM_GAME_ABI})
 	set(yquake2EmExports ${CMAKE_BINARY_DIR}/main-exports.txt)
 	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${yquake2EmGameABI})
 	file(STRINGS ${yquake2EmGameABI} yquake2EmExportsList REGEX "^_")
@@ -806,7 +808,6 @@ if(EMSCRIPTEN)
 		-sINITIAL_MEMORY=64MB
 		-sSTACK_SIZE=8MB
 		-sFORCE_FILESYSTEM
-		-sEXPORTED_RUNTIME_METHODS=FS
 		-lidbfs.js
 		)
 
@@ -815,11 +816,14 @@ if(EMSCRIPTEN)
 	set(GLES3-Static-Source ${GL3-Source} ${Glad-GLES3-Source})
 	list(REMOVE_ITEM GLES3-Static-Source ${COMMON_SRC_DIR}/shared/shared.c ${COMMON_SRC_DIR}/md4.c)
 
+	# quake2.{js,wasm}, started by the page (web/page.js): a factory
+	# createQuake2(Module), main() is called from the page's click
+	# (callMain), exit() ends the runtime and reaches Module.onExit.
 	add_executable(quake2 ${Client-Source} ${Client-SDL-Source} ${Client-Header}
 			${Platform-Specific-Source} ${Backends-Generic-Source}
 			${GLES3-Static-Source} ${GL3-Header} ${Glad-GLES3-Header})
 	set_target_properties(quake2 PROPERTIES
-			SUFFIX ".html"
+			SUFFIX ".js"
 			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/release
 			LINK_DEPENDS ${yquake2EmExports}
 			)
@@ -827,15 +831,17 @@ if(EMSCRIPTEN)
 	target_compile_definitions(quake2 PRIVATE YQ2_STATIC_RENDERER YQ2_GL3_GLES3=1 YQ2_GL3_GLES=1)
 	target_compile_options(quake2 PRIVATE --use-port=sdl3)
 	target_link_options(quake2 PRIVATE ${yquake2EmMainLinkOptions} --use-port=sdl3
-			-sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sGL_ENABLE_GET_PROC_ADDRESS)
+			-sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sGL_ENABLE_GET_PROC_ADDRESS
+			-sMODULARIZE=1 -sEXPORT_NAME=createQuake2 -sINVOKE_RUN=0 -sEXIT_RUNTIME=1
+			-sEXPORTED_RUNTIME_METHODS=FS,ENV,IDBFS,callMain,UTF8ToString,stringToUTF8)
 
-	# Loads baseq2/game.wasm with stub imports, see stuff/emscripten/test/.
-	add_executable(gameload ${CMAKE_SOURCE_DIR}/stuff/emscripten/test/gameload.c)
+	# Loads baseq2/game.wasm with stub imports, see tests/web/gameload.c.
+	add_executable(gameload ${CMAKE_SOURCE_DIR}/tests/web/gameload.c)
 	set_target_properties(gameload PROPERTIES
 			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
 			LINK_DEPENDS ${yquake2EmExports}
 			)
-	target_link_options(gameload PRIVATE ${yquake2EmMainLinkOptions})
+	target_link_options(gameload PRIVATE ${yquake2EmMainLinkOptions} -sEXPORTED_RUNTIME_METHODS=FS)
 elseif(NOT YQ2_BUILD_CLIENT)
 	# Only q2ded and the game.
 elseif(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
@@ -918,10 +924,10 @@ if(EMSCRIPTEN)
 	target_link_options(game PRIVATE -sSIDE_MODULE=1)
 	add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/game-abi.stamp
 			COMMAND ${CMAKE_COMMAND} -E env NODE=${CMAKE_CROSSCOMPILING_EMULATOR}
-				${CMAKE_SOURCE_DIR}/stuff/emscripten/check-game-abi.sh
+				${CMAKE_SOURCE_DIR}/scripts/check-game-abi.sh
 				$<TARGET_FILE:game> ${yquake2EmGameABI}
 			COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_BINARY_DIR}/game-abi.stamp
-			DEPENDS game ${yquake2EmGameABI} ${CMAKE_SOURCE_DIR}/stuff/emscripten/check-game-abi.sh
+			DEPENDS game ${yquake2EmGameABI} ${CMAKE_SOURCE_DIR}/scripts/check-game-abi.sh
 			VERBATIM)
 	add_custom_target(check-game-abi ALL DEPENDS ${CMAKE_BINARY_DIR}/game-abi.stamp)
 endif()

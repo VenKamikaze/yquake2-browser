@@ -476,6 +476,11 @@ Master_Heartbeat(void)
 	char *string;
 	int i;
 
+#ifdef __EMSCRIPTEN__
+	/* A browser has no master servers to talk to. */
+	return;
+#endif
+
 	if (!dedicated || !dedicated->value)
 	{
 		return; /* only dedicated servers send heartbeats */
@@ -522,6 +527,11 @@ static void
 Master_Shutdown(void)
 {
 	int i;
+
+#ifdef __EMSCRIPTEN__
+	/* A browser has no master servers to talk to. */
+	return;
+#endif
 
 	if (!dedicated || !dedicated->value)
 	{

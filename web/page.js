@@ -1,0 +1,452 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The page around the browser build of Yamagi Quake II.
+// Adapted from doomlegacy-browser web/page.js (the click-to-start overlay, primeAudio, fit, the IndexedDB sync queue,
+// the test hooks and the rule that ?test=1 acts only on a page served from this machine); parts of that follow
+// jfsw-browser's page.
+//
+// Loads quake2.js, puts the game module (baseq2/game.wasm, served next to the page) and the game data (config.js) into
+// the game's data directory /q2, keeps the config and saved games ($HOME/.yq2) in IndexedDB (IDBFS), starts the game
+// from a click (so that audio may start) and ends in a clear "the game has ended" state.
+//
+// Test hooks, only with ?test=1, and ?test=1 acts only on a page served from this machine or when config.js has
+// testMode: true:
+//   args=JSON|TEXT   game arguments after the page's own (a JSON array, or words split at spaces)
+//   files=URL[=PATH],...  fetched into /q2/PATH instead of config.js's data; PATH defaults to the URL's path
+//                    (files=/baseq2/pak0.pak goes to /q2/baseq2/pak0.pak)
+//   persist=0        no IndexedDB: config and saved games are in memory only
+//   nolock=1         never lock the pointer (a locked pointer stalls headless Chromium)
+//   audio=dummy      SDL's dummy audio driver
+//   fast=1           test pacing: the main loop runs from MessageChannel messages, not display frames
+//                    (Module.q2Fast; src/common/frame.c)
+//   window.q2State   loading, ready, running, ended, error
+//   window.q2Out, q2Err  the game's output lines; window.q2Exit {code, message}; window.q2Starts
+//   window.q2Test    FS, pacing, readFile, writeFile, listFiles, syncNow
+(function () {
+  'use strict';
+
+  var params = new URLSearchParams(location.search);
+  var CONFIG = window.Q2_CONFIG || {};
+
+  // ---- Test mode --------------------------------------------------------------------------------------
+  // ?test=1 and every hook it turns on act only when config.js has testMode: true, or when the page is served from
+  // this machine (a loopback host name: scripts/serve-wasm.sh and the tests). On a deployed page with testMode false
+  // ?test=1 does nothing: otherwise a crafted link could hand a visitor's game any command line (args=).
+  var LOOPBACK_RE = /^(localhost|127(\.[0-9]{1,3}){3}|\[::1\]|::1)$/i;
+  var TEST_ASKED = params.get('test') === '1';
+  var LOOPBACK = LOOPBACK_RE.test(location.hostname);
+  var TEST = TEST_ASKED && (LOOPBACK || CONFIG.testMode === true);
+  if (TEST_ASKED && !TEST) { console.warn('?test=1 is ignored: this page is not served from this machine and config.js does not set testMode: true.'); }
+  var PERSIST = !(TEST && params.get('persist') === '0');
+  var NOLOCK = TEST && params.get('nolock') === '1';
+
+  var DATA_DIR = '/q2';                 // the game's -datadir
+  var HOME = '/home/web_user';
+  var HOME_DIR = HOME + '/.yq2';        // Sys_GetHomeDir(): config, saved games, the console log
+  var CLOSE_DELAY_MS = 10;
+
+  var canvas = document.getElementById('canvas');
+  var overlay = document.getElementById('overlay');
+  var statusEl = document.getElementById('status');
+  var progressEl = document.getElementById('progress');
+  var startBtn = document.getElementById('start');
+  var reloadBtn = document.getElementById('reload');
+  var helpEl = document.getElementById('help');
+  var testInfoEl = document.getElementById('testinfo');
+
+  var FS = null;
+  var running = false;
+  var ended = false;
+  var storageNote = '';
+  var exitedAt = 0;
+
+  window.q2State = 'loading';
+  window.q2Starts = 0;
+  window.q2Out = [];
+  window.q2Err = [];
+  window.q2Syncs = 0;
+  function setState(s) { window.q2State = s; }
+
+  function showStatus(text, isError) {
+    statusEl.textContent = text;
+    statusEl.className = isError ? 'error' : '';
+  }
+  function describe(e) { return (e && (e.message || e.name)) ? (e.message || e.name) : String(e); }
+
+  // The end: a message and a reload button, never a frozen picture.
+  function finish(message, isError, replace) {
+    if (ended && !replace) { return; }
+    ended = true;
+    running = false;
+    setState(isError ? 'error' : 'ended');
+    overlay.hidden = false;
+    progressEl.hidden = true;
+    startBtn.hidden = true;
+    helpEl.hidden = true;
+    if (document.pointerLockElement) { document.exitPointerLock(); }
+    showStatus(message, isError);
+    reloadBtn.hidden = false;
+    reloadBtn.focus();
+  }
+  reloadBtn.addEventListener('click', function () { location.reload(); });
+
+  function capped(arr, max) { if (arr.length > max) { arr.splice(0, max / 2); } return arr; }
+
+  var Module = {
+    canvas: canvas,
+    print: function (text) {
+      console.log(text);
+      capped(window.q2Out, 20000).push(text);
+    },
+    printErr: function (text) {
+      console.warn(text);
+      capped(window.q2Err, 20000).push(text);
+    },
+    preRun: [function (m) {
+      // the environment is read when the runtime starts
+      m.ENV.HOME = HOME;
+      if (TEST && params.get('audio') === 'dummy') { m.ENV.SDL_AUDIODRIVER = 'dummy'; }
+    }],
+    onRuntimeInitialized: function () { prepare().catch(function (e) { finish('Could not start: ' + describe(e), true); }); },
+    // exit() was called: Sys_Quit (status 0) or Sys_Error (Module.q2ExitMessage says why), src/backends/unix/system.c.
+    onExit: function (code) {
+      var why = Module.q2ExitMessage || '';
+      window.q2Exit = { code: code, message: why };
+      exitedAt = performance.now();
+      stopSyncing();
+      var msg = code === 0 ? 'The game has ended.' : 'The game stopped with an error' + (why ? ':\n' + why : ' (exit status ' + code + ').');
+      msg += '\nReload the page to play again.';
+      syncNow().then(function () { finish(msg, code !== 0); },
+                     function () { finish(msg + '\n(Saving to the browser failed.)', code !== 0); });
+    },
+    onAbort: function (what) {
+      finish('The game crashed: ' + describe(what) + '\nReload the page to try again.', true);
+    }
+  };
+  if (TEST) {
+    if (params.get('fast') === '1') { Module.q2Fast = 1; }
+  }
+
+  // A trap in WebAssembly would otherwise freeze the picture. Errors from elsewhere (an extension) are logged.
+  function fromGame(err, file) {
+    if (typeof WebAssembly !== 'undefined' && err instanceof WebAssembly.RuntimeError) { return true; }
+    var where = (file || '') + ' ' + ((err && err.stack) || '');
+    return /(^|\/)(quake2|page)\.(js|wasm)/.test(where) || /quake2\.wasm|game\.wasm/.test(where);
+  }
+  function gameError(err, file) {
+    if (!fromGame(err, file)) { return false; }
+    if (err && err.name === 'ExitStatus') { return false; }     // how exit() unwinds
+    if (running) { return true; }
+    return exitedAt > 0 && performance.now() - exitedAt < 250;
+  }
+  window.addEventListener('error', function (e) {
+    if (gameError(e.error, e.filename)) { finish('Something went wrong: ' + describe(e.error || e) + '\nReload the page to try again.', true, true); }
+    else { console.warn('page error (not from the game):', describe(e.error || e)); }
+  });
+  window.addEventListener('unhandledrejection', function (e) {
+    if (gameError(e.reason)) { finish('Something went wrong: ' + describe(e.reason) + '\nReload the page to try again.', true, true); return; }
+    console.warn('unhandled rejection (not from the game):', describe(e.reason));
+  });
+
+  // ---- Files ------------------------------------------------------------------------------------------
+
+  function exists(path) { try { FS.stat(path); return true; } catch (e) { return false; } }
+  function mkdirs(path) {
+    var at = '';
+    path.split('/').filter(Boolean).forEach(function (part) {
+      at += '/' + part;
+      if (!exists(at)) { FS.mkdir(at); }
+    });
+  }
+  function syncfs(populate) {
+    return new Promise(function (resolve, reject) {
+      FS.syncfs(populate, function (err) { if (err) { reject(err); } else { resolve(); } });
+    });
+  }
+
+  // What is in the persisted folder, without the console log (the game keeps it open and writes it all the time).
+  function walk(dir, out) {
+    FS.readdir(dir).forEach(function (name) {
+      if (name === '.' || name === '..') { return; }
+      var p = dir + '/' + name;
+      var st;
+      try { st = FS.stat(p); } catch (e) { return; }
+      if (FS.isDir(st.mode)) { walk(p, out); } else if (name !== 'qconsole.log') { out.push(p + ':' + st.size + ':' + (+st.mtime)); }
+    });
+    return out;
+  }
+  function persistSignature() { return walk(HOME_DIR, []).sort().join('|'); }
+
+  // The IndexedDB sync queue (doomlegacy-browser): a request that arrives while a write is running is not dropped,
+  // one more write follows it (several requests share that one), and the promise settles when the write that covers
+  // this request has finished.
+  var lastSignature = '';
+  var writing = false;
+  var current = Promise.resolve();
+  var queued = null;
+  var syncTimer = 0;
+  var closeTimer = 0;
+
+  function run() {
+    writing = true;
+    var sig = persistSignature();
+    current = syncfs(false).then(function () { lastSignature = sig; window.q2Syncs++; writing = false; },
+      function (e) { writing = false; console.warn('Saving to the browser failed:', e); throw e; });
+    return current;
+  }
+  function syncNow() {
+    if (!PERSIST) { return Promise.resolve(); }
+    if (!writing) { return run(); }
+    if (!queued) {
+      var go = function () { queued = null; return run(); };
+      queued = current.then(go, go);
+    }
+    return queued;
+  }
+  function syncIfChanged() { if (persistSignature() !== lastSignature) { syncNow().catch(function () {}); } }
+
+  function startSyncing() {
+    if (!PERSIST) { return; }
+    lastSignature = persistSignature();
+    // The game writes its files with plain C file calls. Watch the closes of files opened for writing in the
+    // persisted folder (config.cfg, a saved game) and write to IndexedDB a moment after the last one.
+    var realClose = FS.close;
+    FS.close = function (stream) {
+      var path = stream && stream.path;
+      var wrote = stream && (stream.flags & 3) !== 0;
+      var r = realClose.apply(FS, arguments);
+      if (wrote && path && path.indexOf(HOME_DIR + '/') === 0 && !/\/qconsole\.log$/.test(path)) {
+        clearTimeout(closeTimer);
+        closeTimer = setTimeout(function () { syncNow().catch(function () {}); }, CLOSE_DELAY_MS);
+      }
+      return r;
+    };
+    // A safety net for anything changed without a close.
+    syncTimer = setInterval(syncIfChanged, 1000);
+    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') { syncIfChanged(); } });
+    window.addEventListener('pagehide', syncIfChanged);
+  }
+  function stopSyncing() { clearInterval(syncTimer); }
+
+  function fetchBytes(url, label) {
+    return fetch(url).then(function (resp) {
+      if (!resp.ok) { throw new Error(label + ': ' + url + ' answered ' + resp.status + ' ' + resp.statusText); }
+      var total = +resp.headers.get('content-length') || 0;
+      if (!resp.body || !resp.body.getReader) { return resp.arrayBuffer().then(function (b) { return new Uint8Array(b); }); }
+      var reader = resp.body.getReader();
+      var chunks = [];
+      var got = 0;
+      function pump() {
+        return reader.read().then(function (r) {
+          if (r.done) { return; }
+          chunks.push(r.value);
+          got += r.value.length;
+          if (total) {
+            progressEl.hidden = false;
+            progressEl.value = 100 * got / total;
+            showStatus(label + ': ' + (got / 1048576).toFixed(1) + ' of ' + (total / 1048576).toFixed(1) + ' MB');
+          }
+          return pump();
+        });
+      }
+      return pump().then(function () {
+        var out = new Uint8Array(got);
+        var at = 0;
+        chunks.forEach(function (c) { out.set(c, at); at += c.length; });
+        progressEl.hidden = true;
+        return out;
+      });
+    }, function (e) { throw new Error(label + ': could not fetch ' + url + ' (' + describe(e) + ')'); });
+  }
+
+  // The files to put into the data directory: config.js's, or the test hook's files=URL[=PATH],...
+  function dataFiles() {
+    if (TEST && params.get('files') !== null) {
+      return params.get('files').split(',').filter(Boolean).map(function (item) {
+        var eq = item.indexOf('=');
+        var url = eq < 0 ? item : item.slice(0, eq);
+        var path = eq < 0 ? decodeURIComponent(new URL(url, location.href).pathname) : item.slice(eq + 1);
+        return { url: url, path: path };
+      });
+    }
+    return (CONFIG.data && CONFIG.data.files) || [];
+  }
+
+  // A path below the data directory: no '..', no empty parts.
+  function dataPath(p) {
+    var parts = String(p).split('/').filter(Boolean);
+    if (!parts.length || parts.some(function (x) { return x === '.' || x === '..'; })) { throw new Error('bad data path ' + p); }
+    return DATA_DIR + '/' + parts.join('/');
+  }
+
+  function prepare() {
+    FS = Module.FS;
+    mkdirs(DATA_DIR + '/baseq2');
+    mkdirs(HOME_DIR);
+    var ready = Promise.resolve();
+    if (PERSIST) {
+      FS.mount(Module.IDBFS, {}, HOME_DIR);
+      showStatus('Loading saved settings...');
+      // Private windows and blocked site data can make IndexedDB fail: play without keeping anything.
+      ready = syncfs(true).catch(function (e) {
+        PERSIST = false;
+        storageNote = 'Saved games and settings will not be kept: this browser would not let the page use its storage (' + describe(e) + ').';
+        console.warn('IndexedDB unavailable:', e);
+      });
+    }
+    return ready.then(function () {
+      // The game module is part of the build, served next to the page.
+      return fetchBytes('baseq2/game.wasm', 'The game module').then(function (b) { FS.writeFile(DATA_DIR + '/baseq2/game.wasm', b); });
+    }).then(function () {
+      var files = dataFiles();
+      if (!files.length) { throw new Error('config.js names no game data.'); }
+      return files.reduce(function (p, f) {
+        return p.then(function () {
+          var dest = dataPath(f.path);
+          return fetchBytes(f.url, 'Game data ' + f.path).then(function (b) {
+            mkdirs(dest.slice(0, dest.lastIndexOf('/')));
+            FS.writeFile(dest, b);
+          });
+        });
+      }, Promise.resolve());
+    }).then(function () {
+      startSyncing();
+      setState('ready');
+      progressEl.hidden = true;
+      showStatus(storageNote);
+      startBtn.hidden = false;
+      startBtn.focus();
+    });
+  }
+
+  // ---- Running ----------------------------------------------------------------------------------------
+
+  function gameArgs() {
+    // A 640x480 window: SDL makes the canvas that size, and the page scales it to the window (fit).
+    var a = ['-datadir', DATA_DIR, '+set', 'vid_fullscreen', '0', '+set', 'r_mode', '4'];
+    if (!TEST) { return a; }
+    var extra = params.get('args') || '';
+    if (/^\s*\[/.test(extra)) { try { return a.concat(JSON.parse(extra).map(String)); } catch (e) { /* as words */ } }
+    return a.concat(extra.split(/\s+/).filter(Boolean));
+  }
+
+  // The audio must start inside the click: the page makes the AudioContext here and hands it to SDL, which uses
+  // Module.SDL3.audioContext when it is there (SDL_emscriptenaudio.c).
+  function primeAudio() {
+    if (TEST && params.get('audio') === 'dummy') { return; }
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) { return; }
+    try {
+      var ctx = new AC();
+      if (ctx.state === 'suspended') { ctx.resume().catch(function () {}); }
+      Module.SDL3 = Module.SDL3 || {};
+      Module.SDL3.audioContext = ctx;
+    } catch (e) { console.warn('could not create the audio context in the click:', e); }
+  }
+
+  function start() {
+    if (running || ended || window.q2State !== 'ready') { return; }
+    startBtn.hidden = true;
+    overlay.hidden = true;
+    helpEl.hidden = false;
+    running = true;
+    window.q2Starts++;
+    setState('running');
+    canvas.focus();
+    fit();
+    primeAudio();
+    try {
+      Module.callMain(gameArgs());
+    } catch (e) {
+      if (e === 'unwind') { return; }                       // the main loop took over, as it should
+      if (e && e.name === 'ExitStatus') { return; }         // exit(), reported by onExit
+      finish('The game could not start: ' + describe(e), true);
+    }
+  }
+  startBtn.addEventListener('click', start);
+
+  // ---- Canvas size ------------------------------------------------------------------------------------
+
+  // The picture is the video mode the game chose; scale it to the window, keeping its shape. SDL sets the canvas
+  // size itself, so this runs from outside, now and then.
+  function fit() {
+    var w = canvas.width, h = canvas.height;
+    if (!w || !h) { return; }
+    var below = 0;
+    Array.prototype.forEach.call(document.body.children, function (el) {
+      if (el.id === 'stage' || el.tagName === 'SCRIPT' || el.hidden) { return; }
+      var cs = getComputedStyle(el);
+      below += el.offsetHeight + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+    });
+    var availW = document.documentElement.clientWidth - 32;
+    var availH = window.innerHeight - below - 32;
+    var scale = Math.max(0.25, Math.min(availW / w, availH / h));
+    canvas.style.width = Math.floor(w * scale) + 'px';
+    canvas.style.height = Math.floor(h * scale) + 'px';
+  }
+  window.addEventListener('resize', fit);
+  setInterval(fit, 500);
+  fit();
+
+  // SDL makes a window by setting the canvas to 1x1 and then reading its CSS size: a canvas the page sizes with CSS
+  // becomes a window of that size, and the game's video mode is no longer the canvas's. The page's scaling is not
+  // meant that way, so it is dropped whenever the canvas is set to 1x1 (a new window: start, vid_restart) and put
+  // back once the canvas has its size.
+  ['width', 'height'].forEach(function (prop) {
+    var d = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, prop);
+    if (!d || !d.set) { return; }
+    Object.defineProperty(canvas, prop, {
+      configurable: true,
+      enumerable: true,
+      get: function () { return d.get.call(this); },
+      set: function (v) {
+        if (+v === 1) { canvas.style.width = ''; canvas.style.height = ''; }
+        d.set.call(this, v);
+        if (+v !== 1) { setTimeout(fit, 0); }
+      }
+    });
+  });
+
+  // ---- The mouse --------------------------------------------------------------------------------------
+
+  // A refused pointer lock is normal, not a crash: the browser refuses it without a recent click, and SDL drops the
+  // rejected promise. Log it quietly.
+  (function () {
+    var real = canvas.requestPointerLock;
+    if (typeof real !== 'function') { return; }
+    canvas.requestPointerLock = function () {
+      if (NOLOCK) { return Promise.resolve(); }
+      var r;
+      try { r = real.apply(this, arguments); } catch (e) { console.warn('pointer lock refused:', describe(e)); return Promise.resolve(); }
+      if (r && typeof r.then === 'function') { r.then(null, function (e) { console.warn('pointer lock refused:', describe(e)); }); }
+      return r;
+    };
+  })();
+
+  // ---- Test hooks -------------------------------------------------------------------------------------
+
+  if (TEST) {
+    testInfoEl.hidden = false;
+    testInfoEl.textContent = 'test mode: args=' + JSON.stringify(gameArgs()) + ' persist=' + PERSIST + ' fast=' + !!Module.q2Fast;
+    window.q2Test = {
+      get FS() { return FS; },
+      get pacing() { return Module.q2Pacing || 'frame'; },     // 'message' with fast=1 (src/common/frame.c)
+      start: start,
+      readFile: function (name) { try { return FS.readFile(name); } catch (e) { return null; } },
+      writeFile: function (name, bytes) { FS.writeFile(name, bytes); },
+      listFiles: function (dir) { return FS.readdir(dir).filter(function (n) { return n !== '.' && n !== '..'; }); },
+      syncNow: syncNow
+    };
+  }
+
+  // ---- Load the game ----------------------------------------------------------------------------------
+
+  var script = document.createElement('script');
+  script.src = 'quake2.js';
+  script.onload = function () {
+    showStatus('Starting...');
+    createQuake2(Module).catch(function (e) { finish('Could not start: ' + describe(e), true); });
+  };
+  script.onerror = function () { finish('Could not load quake2.js. Is the page served with the build next to it?', true); };
+  document.head.appendChild(script);
+})();

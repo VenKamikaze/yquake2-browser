@@ -2,10 +2,10 @@
 /*
  * Runs the gameload test (gameload.c) in node and in headless Chromium.
  *
- *   node stuff/emscripten/test/gameload.test.js [build-web]
+ *   node tests/web/gameload.js [build-web]
  *
  * Expects <build-web>/test/gameload.{js,wasm} and
- * <build-web>/release/baseq2/game.wasm (stuff/emscripten/build.sh). The
+ * <build-web>/release/baseq2/game.wasm (scripts/build-wasm.sh). The
  * game module is written to /baseq2/game.wasm in the in-memory file system
  * before main() runs, as the browser loader does. Needs Playwright
  * (require('playwright')) for the browser part. Exits non-zero on failure.
@@ -22,7 +22,7 @@ const TIMEOUT_MS = 60000;
 
 const buildDir = path.resolve(process.argv[2] && !process.argv[2].startsWith('--')
 	? process.argv[2]
-	: path.join(__dirname, '..', '..', '..', 'build-web'));
+	: path.join(__dirname, '..', '..', 'build-web'));
 const testJs = path.join(buildDir, 'test', 'gameload.js');
 const gameWasm = path.join(buildDir, 'release', 'baseq2', 'game.wasm');
 
@@ -184,7 +184,7 @@ async function main() {
 
 	for (const f of [testJs, gameWasm]) {
 		if (!fs.existsSync(f)) {
-			console.log(`FAIL gameload: ${f} not found, run stuff/emscripten/build.sh`);
+			console.log(`FAIL gameload: ${f} not found, run scripts/build-wasm.sh`);
 			process.exit(1);
 		}
 	}

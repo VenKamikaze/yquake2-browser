@@ -1,7 +1,7 @@
 # Browser port and vnet networking: work plan
 
-Status: C1 implemented (see its implementation notes); C2 onwards is plan,
-revision 2 (9 Dec 2026, after the user's answers; see section 0).
+Status: C1 and C2 implemented (see their implementation notes); C3 onwards
+is plan, revision 2 (9 Dec 2026, after the user's answers; see section 0).
 This file is the hand-off for the chunks below; each chunk is meant to be
 finished, reviewed and fixed in one session.
 
@@ -487,6 +487,128 @@ sequential is safer.
 - **Depends on:** C1. **Risk:** high (first real run: WebGL2 gaps in the
   GLES3 renderer, stack, timing). **Tier:** advanced — open-ended runtime
   debugging across renderer, SDL, main loop and page.
+- **Implementation notes (C2, as built):**
+  - Moves (D2): `stuff/emscripten/setup.sh` → `scripts/setup-emsdk.sh`
+    (same behaviour and variables), `build.sh` → `scripts/build-wasm.sh`
+    (also copies `web/*` into `build-web/release/`; `clean` removes the
+    build directory), `fetch-demo-data.sh` → `scripts/fetch-test-data.sh`,
+    `game-abi.txt` and `check-game-abi.sh` → `scripts/`, `test/gameload.c`
+    and `gameload.test.js` → `tests/web/gameload.{c,js}`. The C1 notes'
+    commands now live at these paths. New: `scripts/setup.sh` (native
+    packages, apt or pacman; `--server` for q2ded only), `scripts/build-native.sh`
+    (wraps the Makefile; builds everything when SDL 3 or SDL 2 development
+    files are found, with `WITH_SDL3=no` for SDL 2, else `server game`;
+    `--server`), `scripts/run-headless.sh` (q2ded on `testdata/`,
+    `setpriv` to nobody when root, temporary `HOME`, `--timeout`, default
+    20 s, then status 124), `scripts/serve-wasm.sh` + `tests/tools/serve.js`
+    (build-web/release with every file of `testdata/` mounted at its path).
+  - Test data: `scripts/fetch-test-data.sh` keeps the unmodified archive
+    (`testdata/q2-314-demo-x86.exe`, for C7) and extracts
+    `testdata/baseq2/pak0.pak`, `testdata/baseq2/players/`,
+    `testdata/license.txt` (size and MD5 checked; `--demo-exe FILE` or
+    `DEMO_EXE=` reuses a download). `/testdata/` is git-ignored.
+  - Build output: `quake2.{js,wasm}` only (no `quake2.html`; the page is
+    `web/index.html`), `-sMODULARIZE=1 -sEXPORT_NAME=createQuake2
+    -sINVOKE_RUN=0 -sEXIT_RUNTIME=1`, runtime methods
+    `FS,ENV,IDBFS,callMain,UTF8ToString,stringToUTF8` (quake2 only; the
+    gameload test keeps `FS`). This supersedes the file list of C1's
+    acceptance 2. `YQ2_EM_GAME_ABI` (CMake cache path, default
+    `scripts/game-abi.txt`) exists for `tests/web/missing-import.sh`.
+  - Main loop (`src/common/frame.c`): under `__EMSCRIPTEN__`,
+    `Qcommon_Mainloop` registers `Sys_WebFrame()` with
+    `emscripten_set_main_loop(..., 0, 1)` (requestAnimationFrame);
+    `Sys_WebFrame` computes the elapsed time, clamps it to 0..250 ms
+    (`WEB_MAX_FRAME_USEC`), sets `curtime` and calls `Qcommon_Frame`. It is
+    the only per-frame entry point. Test pacing `?test=1&fast=1`
+    (`Module.q2Fast`): Emscripten's `EM_TIMING_SETIMMEDIATE` timing with
+    `MainLoop.setImmediate` replaced by a `MessageChannel` post (sets
+    `Module.q2Pacing = 'message'`, which the smoke test checks). This uses
+    the generated JS's internal `MainLoop` (no closure compiler here); if it
+    is missing, display frames are used with a message.
+  - **Native change in `Qcommon_Frame`:** with vsync reported active the
+    target frame rate came from `GLimp_GetRefreshRate()` alone, and a
+    refresh rate of 0 (always so in the browser; also natively under Xvfb:
+    "Real display mode: 640x480@0") gave a target of 0 fps: no frame ever ran
+    (the browser game froze on its first picture). Now a refresh rate of 0
+    counts as unknown and `vid_maxfps` applies, as without vsync. Nothing
+    changes when a refresh rate is reported.
+  - `unix/main.c`: no signal handler, root/euid check or stdin setup under
+    Emscripten. `unix/system.c`: `Sys_ConsoleInput` returns NULL;
+    `Sys_Quit`/`Sys_Error` (no stdin calls) end with `Sys_WebExit`: the
+    message goes to `Module.q2ExitMessage`, then
+    `emscripten_cancel_main_loop()` and `emscripten_force_exit(code)` (the
+    main loop keeps the runtime alive, so a plain `exit()` would not reach
+    `Module.onExit`). The page's `onExit` writes `$HOME/.yq2` to IndexedDB
+    (sync queue) and shows its end or error state. `sv_main.c`: no master
+    heartbeats or shutdown messages under Emscripten.
+  - `Sys_GetGameAPI` import pre-check (C1 follow-up): an `EM_JS` compiles
+    the file once more (`new WebAssembly.Module`, synchronous, fine for
+    game-module sizes) and checks every import against the main module's
+    `wasmImports` (functions, `GOT.func`, tags) and `GOT` (`GOT.mem`); the
+    missing names are printed ("Loading library: /q2/baseq2/game.wasm needs
+    1 symbol this engine doesn't export (see scripts/game-abi.txt): strtok")
+    and the load fails as a missing game does (`ERR_DROP` "failed to load
+    game DLL", the loop goes on). It reads Emscripten internals
+    (`wasmImports`, `GOT`); without them it skips the check. A loaded
+    module is announced as "Loaded game module: <path>" (Emscripten only;
+    natively the line stays `Com_MDPrintf`).
+  - Page (`web/`, adapted from `DL:web/` with attribution): `config.js`
+    (`Q2_CONFIG = { data, relay: '', testMode: false }`), `index.html`,
+    `page.css` (plain), `page.js`: loads `quake2.js`, mounts IDBFS on
+    `/home/web_user/.yq2` and loads it before `main`, fetches
+    `baseq2/game.wasm` and the data into `/q2` (`-datadir /q2`), click to
+    start (`primeAudio` hands an `AudioContext` made in the click to SDL3 as
+    `Module.SDL3.audioContext`), `fit`, the sync queue (closes of files
+    written below `~/.yq2`, a 1 s check, `visibilitychange`, `pagehide`,
+    exit), the `?test=1` locality rule, hooks `args=`, `files=URL[=PATH]`,
+    `persist=0`, `nolock=1`, `audio=dummy`, `fast=1`, and `window.q2State`,
+    `q2Out`, `q2Err`, `q2Exit`, `q2Test`. Game arguments: `-datadir /q2 +set
+    vid_fullscreen 0 +set r_mode 4` (640x480).
+  - **Data deviation:** `config.js`'s `data` is, for now, a list of plain
+    files (`{ url, path }`, default `baseq2/pak0.pak` next to the page, which
+    `scripts/serve-wasm.sh` serves from `testdata/`), fetched on each visit
+    without checks, so the served page is playable; `files=` replaces it in
+    tests. C7 replaces this with the archive download, checks and cache
+    (D14).
+  - SDL3 and the canvas: SDL3 sets the canvas to 1x1 when it makes a window
+    and takes any CSS size it then finds as the window size ("external
+    size"); the page's CSS scaling made a 924x693 window under a 640x480
+    video mode (the picture in a corner). `page.js` drops its CSS size when
+    the canvas is set to 1x1 (property hook on the canvas) and puts it back
+    once SDL has sized it, so `vid_restart` works too.
+  - The demo command is `demomap q2demo1.dm2` (this engine has no `demo`
+    command): the smoke test runs `+set timedemo 1 +demomap q2demo1.dm2`.
+    The demo, recorded on `demo2`, plays 633 frames.
+  - CMake: the native CMake configure needs CMake >= 3.31
+    (`cmake_minimum_required`); the system's 3.28 refuses, so use
+    `build-deps/cmake-venv/bin/cmake` (from `scripts/setup-emsdk.sh`).
+  - In this container `scripts/setup.sh` was run (apt: `libsdl2-dev`, as
+    Ubuntu 24.04 has no `libsdl3-dev`, `libgl1-mesa-dev`, `libopenal-dev`,
+    `libcurl4-openssl-dev`): `scripts/build-native.sh` then builds the
+    client too (`WITH_SDL3=no`), and under `xvfb-run` the native client
+    played the timedemo (633 frames, 4.6 s).
+  - Seen, harmless, left for later: WebGL warnings at renderer start
+    ("texParameter: no texture bound to target", 4x) and per frame
+    ("invalidateFramebuffer: invalid attachment"), "GPU stall due to
+    ReadPixels" in headless Chromium. The timedemo runs at ~45-50 fps in
+    headless Chromium with either pacing (bound by drawing in software GL),
+    ~14 s in total.
+  - Sizes (Release, raw / `gzip -9`): `quake2.wasm` 1 469 242 / 521 983,
+    `quake2.js` 281 194 / 65 933, `baseq2/game.wasm` 450 245 (unchanged).
+  - Acceptance as run here (demo data from `scripts/fetch-test-data.sh`):
+    1–3 and 5: `node tests/web/smoke.js` (21 checks: timedemo summary,
+    `Loaded game module: /q2/baseq2/game.wasm`, MessageChannel pacing,
+    canvas after `map demo1` ~37% lit, `map doesnotexist` → "Can't find
+    maps/doesnotexist.bsp" and a later `echo` still runs, `quit` → end
+    state, status 0, no output afterwards, no exceptions, no page or
+    console errors; a fatal error without data ends in the error state with
+    the game's message); `SMOKE_SABOTAGE=blank` and `=noquit` make the
+    picture and end-state checks fail. 4: `tests/web/missing-import.sh`
+    (builds `build-web-noabi/` without `strtok` in the export list).
+    6: `node tests/web/gameload.js`, `scripts/check-game-abi.sh`,
+    `scripts/build-native.sh --server` (and the full client after
+    `scripts/setup.sh`), `scripts/run-headless.sh +map demo1` (status 124
+    after the timeout, map loaded), the CMake native server build.
 
 ### C3. vnet in both build systems, and the fragmentation shim
 
@@ -818,20 +940,28 @@ demo served by default plus retail upload; ctf/xatrix/rogue built; native
 Makefile gets vnet (primary); browser-tab hosting has priority; consistency
 with the Doom Legacy port, with a more distinctive design.
 
+Coordinator decisions (9 Dec 2026, during C2):
+
+- **Q6:** only the official demo data (and data the player uploads, C7) is
+  offered; no download of the 3.20 point release until the user confirms
+  its redistribution terms.
+- **Q7:** player-uploaded third-party `game.wasm` modules are not
+  supported for now: only game modules built from this repository load.
+- **Q8:** packages may be installed in the (disposable) development
+  container for tests; `scripts/setup.sh` records what the native build
+  and its tests need, nothing assumes them.
+
 Still open:
 
-- **Q6. The 3.20 point release.** `q2-3.20-x86-full-ctf.exe` (Yamagi mirror)
+- **Q6. The 3.20 point release** (no download offered until the user
+  confirms, above). `q2-3.20-x86-full-ctf.exe` (Yamagi mirror)
   contains `baseq2/pak1.pak`, `pak2.pak` and `ctf/pak0.pak`, which retail
   owners need for CTF and the 3.20 content. May the page offer it for
   download (like the demo), or must retail owners upload it too? Its
   redistribution terms need checking either way.
-- **Q7. Uploaded mods with their own `game.wasm`.** Allow a player to add a
-  third-party mod directory including its `game.wasm` (code that runs in the
-  page with access to the page's stored data), or only data-only mods and
-  the four built-in game modules? Proposal: allow, with a clear warning, own
-  tab only (joiners never receive game code: Quake II clients do not run it).
-- **Q8. Installing `libsdl2-dev` in the development container** for native
-  client tests (C4, C5), or test natively with `q2ded` and the probe only?
+- **Q7, Q8:** decided for now, see above (Q7: the question of allowing
+  third-party `game.wasm` uploads with a warning, own tab only, stays open
+  for the user).
 - **Q9. Windows native.** The Makefile's MinGW build gets the same vnet lines
   but cannot be built or tested here. Acceptable as "reviewed, untested", or
   should a MinGW cross toolchain be installed for a compile check?
