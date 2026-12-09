@@ -97,6 +97,12 @@ WITH_SYSTEMWIDE:=no
 # MUST NOT be surrounded by quotation marks!
 WITH_SYSTEMDIR:=""
 
+# WITH_VNET
+# Builds ext/vnet (a git submodule: git submodule update --init) into
+# the client and the server. vnet carries the game's packets through a
+# relay room (see doc/browser-port/PLAN.md).
+WITH_VNET:=yes
+
 # Enable XDG directories support
 WITH_XDG:=yes
 
@@ -498,6 +504,7 @@ config:
 	@echo "WITH_SDL3 = $(WITH_SDL3)"
 	@echo "WITH_SYSTEMWIDE = $(WITH_SYSTEMWIDE)"
 	@echo "WITH_SYSTEMDIR = $(WITH_SYSTEMDIR)"
+	@echo "WITH_VNET = $(WITH_VNET)"
 	@echo "WITH_XDG = $(WITH_XDG)"
 	@echo "============================"
 	@echo ""
@@ -1003,6 +1010,7 @@ GAME_OBJS_ = \
 # Used by the client
 CLIENT_OBJS_ := \
 	src/backends/generic/misc.o \
+	src/backends/generic/net_frag.o \
 	src/client/cl_cin.o \
 	src/client/cl_image.o \
 	src/client/cl_console.o \
@@ -1220,6 +1228,7 @@ endif
 # Used by the server
 SERVER_OBJS_ := \
 	src/backends/generic/misc.o \
+	src/backends/generic/net_frag.o \
 	src/common/argproc.o \
 	src/common/clientserver.o \
 	src/common/collision.o \
@@ -1277,8 +1286,61 @@ endif
 
 # ----------
 
+# vnet (ext/vnet, a git submodule): all of its src/*.c, compiled with
+# vnet's own flags (C11 and the platform's feature macros, see its
+# doco/integration.md, "Vendoring without CMake"), not the engine's. The
+# objects are shared by the client and the server. ws2_32 is in LDLIBS on
+# Windows already.
+ifeq ($(WITH_VNET),yes)
+VNET_DIR := ext/vnet
+ifeq ($(wildcard $(VNET_DIR)/include/vnet.h),)
+# No goal means "all"; only the goals that build nothing may go on without vnet.
+ifneq ($(or $(if $(MAKECMDGOALS),,x),$(filter-out clean cleanall config,$(MAKECMDGOALS))),)
+$(error ext/vnet is not checked out: run "git submodule update --init", or build with WITH_VNET=no)
+endif
+endif
+
+VNET_OBJS = $(patsubst $(VNET_DIR)/src/%.c,$(BUILDDIR)/vnet/%.o,$(wildcard $(VNET_DIR)/src/*.c))
+VNET_DEPS = $(VNET_OBJS:.o=.d)
+override CFLAGS += -DUSE_VNET -I$(VNET_DIR)/include
+
+ifeq ($(YQ2_OSTYPE), Windows)
+VNET_DEFINES := -D_WIN32_WINNT=0x0601 -DWIN32_LEAN_AND_MEAN
+else ifeq ($(YQ2_OSTYPE), Darwin)
+VNET_DEFINES := -D_DARWIN_C_SOURCE -arch $(YQ2_ARCH)
+else
+VNET_DEFINES := -D_POSIX_C_SOURCE=200809L
+endif
+
+ifdef DEBUG
+VNET_CFLAGS := -O0 -g
+else
+VNET_CFLAGS := -O2
+endif
+ifdef ASAN
+VNET_CFLAGS += -fsanitize=address
+endif
+ifdef UBSAN
+VNET_CFLAGS += -fsanitize=undefined
+endif
+VNET_CFLAGS += -Wall -Wextra -pipe -std=c11 $(VNET_DEFINES) -I$(VNET_DIR)/include -I$(VNET_DIR)/src -MMD -MP
+
+$(BUILDDIR)/vnet/%.o: $(VNET_DIR)/src/%.c
+	@if [ -z $(QUIET) ]; then\
+		echo "===> CC $< (vnet: -std=c11 $(VNET_DEFINES))";\
+	fi
+	${Q}mkdir -p $(@D)
+	${Q}$(CC) -c $(VNET_CFLAGS) -o $@ $<
+
+-include $(VNET_DEPS)
+else
+VNET_OBJS =
+endif
+
+# ----------
+
 # Rewrite paths to our object directory.
-CLIENT_OBJS = $(patsubst %,$(BUILDDIR)/client/%,$(CLIENT_OBJS_))
+CLIENT_OBJS = $(patsubst %,$(BUILDDIR)/client/%,$(CLIENT_OBJS_)) $(VNET_OBJS)
 REFGL1_OBJS = $(patsubst %,$(BUILDDIR)/ref_gl1/%,$(REFGL1_OBJS_))
 REFGLES1_OBJS = $(patsubst %,$(BUILDDIR)/ref_gles1/%,$(REFGL1_OBJS_))
 REFGLES1_OBJS += $(patsubst %,$(BUILDDIR)/ref_gles1/%,$(REFGL1_OBJS_GLADEES_))
@@ -1287,7 +1349,7 @@ REFGL3_OBJS += $(patsubst %,$(BUILDDIR)/ref_gl3/%,$(REFGL3_OBJS_GLADE_))
 REFGLES3_OBJS = $(patsubst %,$(BUILDDIR)/ref_gles3/%,$(REFGL3_OBJS_))
 REFGLES3_OBJS += $(patsubst %,$(BUILDDIR)/ref_gles3/%,$(REFGL3_OBJS_GLADEES_))
 REFSOFT_OBJS = $(patsubst %,$(BUILDDIR)/ref_soft/%,$(REFSOFT_OBJS_))
-SERVER_OBJS = $(patsubst %,$(BUILDDIR)/server/%,$(SERVER_OBJS_))
+SERVER_OBJS = $(patsubst %,$(BUILDDIR)/server/%,$(SERVER_OBJS_)) $(VNET_OBJS)
 GAME_OBJS = $(patsubst %,$(BUILDDIR)/baseq2/%,$(GAME_OBJS_))
 
 # ----------

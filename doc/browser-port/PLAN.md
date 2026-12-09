@@ -676,6 +676,62 @@ sequential is safer.
 - **Depends on:** C1 (C2 for the scripts' new home). **Risk:** low.
   **Tier:** standard — a self-contained, fully specified module plus build
   lines.
+- **Implementation notes (C3, as built):**
+  - Commands: `scripts/test-native-unit.sh [--plain|--asan]` (both by
+    default; `SEEDS="1 2 3"` sets the loopback seeds; builds into
+    `build/unit/`), `scripts/build-relay.sh`, `make WITH_VNET=no ...`,
+    ctest from a native CMake configure (`ctest --test-dir <build>`:
+    `net_frag`, `frag_vnet_loopback_1..4`; option `YQ2_BUILD_TESTS`).
+  - Makefile: `WITH_VNET:=yes` (in the options block, so `config.mk` and the
+    command line override it). All of `ext/vnet/src/*.c` go to
+    `build/<type>/vnet/*.o` with vnet's flags (`-std=c11`, `-D_POSIX_C_SOURCE=200809L`,
+    `-D_DARWIN_C_SOURCE` on macOS, `-D_WIN32_WINNT=0x0601 -DWIN32_LEAN_AND_MEAN`
+    on Windows, `-Wall -Wextra`, `-O2`, the sanitizer flags under `ASAN`/`UBSAN`),
+    once, and are linked into both `quake2` and `q2ded`; the build log prints
+    `CC ext/vnet/src/x.c (vnet: -std=c11 -D_POSIX_C_SOURCE=200809L)`. The
+    engine's own CFLAGS get `-DUSE_VNET -Iext/vnet/include` (nothing uses
+    them before C4). A missing `ext/vnet` stops every goal except
+    `clean`/`cleanall`/`config` with the `git submodule update --init` hint.
+    `net_frag.o` is in both object lists regardless of `WITH_VNET` (it is
+    pure). Windows and macOS were reviewed, not built.
+  - CMake: `YQ2_WITH_VNET` (ON), `add_subdirectory(ext/vnet)` after the
+    Emscripten block (so its objects get the same `-fPIC`/wasm-exception
+    flags), `vnet` linked into `quake2`/`yquake2`/`q2ded` only (not into the
+    game or renderers), `net_frag.c` in `Backends-Generic-Source`. In the
+    browser build nothing references vnet yet, so the static archive adds
+    nothing to `quake2.wasm` until C4/C5; the tests (smoke, gameload,
+    missing-import, check-game-abi) pass unchanged.
+  - **Shim API as built (differs from the suggestion):** `NETF_Decode`
+    returns a length >= 0 (0 is a valid empty packet), `NETF_PENDING` (-1,
+    first fragment stored) or `NETF_DUPLICATE` (-2, fragment ignored), or a
+    drop reason (`NETF_DROP_*`, test with `NETF_IsDrop`), because 0 cannot
+    mean both "incomplete" and "empty packet". `NETF_Encode(sender, stats,
+    pkt, len, out[2])` returns 1 or 2. The source of a datagram is a
+    `netf_source_t` (the layout of `vnet_addr`; zero it before filling it,
+    keys are compared bytewise). State is `netf_sender_t` (id counter) and
+    `netf_table_t` (slots and counters) per socket.
+  - Edge-case rules: slice 0 must be exactly 1096 bytes and slice 1 1..1096
+    (a sender cannot produce anything else, so anything else is
+    `NETF_DROP_BADFRAG`); an empty datagram, or a fragment without slice
+    bytes, is `TRUNCATED`; ids count only fragmented packets; a rejected
+    (too long) packet uses no id. A *delivered* fragmented packet stays in
+    its slot, marked done, until it is 1000 ms old, so network-duplicated
+    fragments are ignored (a duplicated whole packet is delivered twice, as
+    before; netchan drops it). A packet that does not fit the caller's buffer
+    is dropped (`NOSPACE`) when it completes and not delivered again by
+    repeats. Table: 32 slots (about 70 KB per socket); the oldest done entry,
+    else the oldest waiting one, is evicted when it is full; the first
+    version had 8 slots and evicted waiting entries at the test's send rate
+    once duplicates were counted. A clock that steps back counts as no time
+    passed.
+  - The loopback test sends one packet per 8 virtual ms (about a client's
+    rate; at 1 ms the table evicts, which is also what a real server
+    flooded with fragments would do) with the plan's impairment on the
+    sender and checks: no packet delivered that was not sent (byte
+    comparison by hash and `memcmp`), no malformed drops, no evictions, and
+    delivered count within 3 % of 0.95 x 1.02 per whole packet plus
+    0.95 x 0.95 per two-fragment packet (measured: within 0.9 % over seeds
+    1-8).
 
 ### C4. vnet net driver and rooms in the engine (native first)
 
@@ -990,3 +1046,14 @@ Still open:
 - **Q9. Windows native.** The Makefile's MinGW build gets the same vnet lines
   but cannot be built or tested here. Acceptable as "reviewed, untested", or
   should a MinGW cross toolchain be installed for a compile check?
+
+### User decisions after C2 (apply in C7/C8 and the wrap-up)
+
+- Never host 3.20 point release (pak1/pak2/ctf pak0); licence forbids 3rd-party redistribution (id LUSLA 1997 s3(e), s4). Demo: allowed free, unmodified, with license.txt (demo LA 1998 s3, s2(g)(k)).
+- User: allow loading CTF (and pak1/pak2) from a trusted redistributor.
+- Finding: no source sends CORS -> direct in-browser fetch impossible. Fallback flow: config.js lists trusted sources (URL + sha256); page shows link + licence, user downloads, drops .exe onto page; page verifies whole-file SHA-256 and reads paks with a zip reader (the .exe is a zip).
+- Sources: https://deponie.yamagi.org/quake2/idstuff/q2-3.20-x86-full-ctf.exe ; https://archive.org/download/q2-3.20-x86-full-ctf_202003/q2-3.20-x86-full-ctf.exe
+- File: 19,267,584 bytes, SHA-256 f82197c8c8089202a4b3a85d8833b0c2e827a709d205c760369407c212488baa
+- Contents: baseq2/pak1.pak 12,992,754; baseq2/pak2.pak 45,055; ctf/pak0.pak 12,101,005
+- Third-party game.wasm uploads: off for now (user).
+- Windows: code review only; MinGW cross-compile as final wrap-up step (user).

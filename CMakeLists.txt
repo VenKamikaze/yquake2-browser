@@ -102,6 +102,20 @@ if(EMSCRIPTEN)
 	add_link_options(-sSUPPORT_LONGJMP=wasm -fwasm-exceptions)
 endif()
 
+# vnet (ext/vnet, a git submodule) carries the game's packets through a relay
+# room. The GNU Makefile is the build of record for native binaries and has
+# the same WITH_VNET switch; this one keeps the browser build, and a native
+# CMake configure, in step with it. vnet's own tests, examples, relay and
+# install rules are off here (they are only on in a top-level vnet build).
+option(YQ2_WITH_VNET "Build and link ext/vnet" ON)
+if(YQ2_WITH_VNET)
+	if(NOT EXISTS ${CMAKE_CURRENT_LIST_DIR}/ext/vnet/include/vnet.h)
+		message(FATAL_ERROR "ext/vnet is not checked out: run \"git submodule update --init\", or configure with -DYQ2_WITH_VNET=OFF")
+	endif()
+	add_subdirectory(ext/vnet)
+	add_definitions(-DUSE_VNET)
+endif()
+
 set(SYSTEMDIR "" CACHE STRING "Override the system default directory")
 
 # These variables will act as our list of include folders and linker flags.
@@ -361,6 +375,7 @@ endif()
 
 set(Backends-Generic-Source
 	${BACKENDS_SRC_DIR}/generic/misc.c
+	${BACKENDS_SRC_DIR}/generic/net_frag.c
 	)
 
 set(Backends-Unix-Source
@@ -830,6 +845,9 @@ if(EMSCRIPTEN)
 	target_include_directories(quake2 PRIVATE ${REF_SRC_DIR}/gl3/glad-gles3/include)
 	target_compile_definitions(quake2 PRIVATE YQ2_STATIC_RENDERER YQ2_GL3_GLES3=1 YQ2_GL3_GLES=1)
 	target_compile_options(quake2 PRIVATE --use-port=sdl3)
+	if(YQ2_WITH_VNET)
+		target_link_libraries(quake2 vnet)
+	endif()
 	target_link_options(quake2 PRIVATE ${yquake2EmMainLinkOptions} --use-port=sdl3
 			-sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sGL_ENABLE_GET_PROC_ADDRESS
 			-sMODULARIZE=1 -sEXPORT_NAME=createQuake2 -sINVOKE_RUN=0 -sEXIT_RUNTIME=1
@@ -854,6 +872,9 @@ elseif(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
 			${yquake2SDLLinkerFlags} ${yquake2ZLibLinkerFlags} ws2_32 winmm)
 	if(SDL3_SUPPORT)
 		target_link_libraries(yquake2 SDL3::SDL3)
+	endif()
+	if(YQ2_WITH_VNET)
+		target_link_libraries(yquake2 vnet)
 	endif()
 
 	if(MSVC AND CMAKE_MAJOR_VERSION GREATER 3 OR ( CMAKE_MAJOR_VERSION EQUAL 3 AND CMAKE_MINOR_VERSION GREATER_EQUAL 6 ))
@@ -880,6 +901,9 @@ else()
 	if(SDL3_SUPPORT)
 		target_link_libraries(quake2 SDL3::SDL3)
 	endif()
+	if(YQ2_WITH_VNET)
+		target_link_libraries(quake2 vnet)
+	endif()
 endif()
 
 # Quake 2 Dedicated Server
@@ -895,6 +919,35 @@ if(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
 else()
 	target_link_libraries(q2ded ${yquake2LinkerFlags} ${yquake2ServerLinkerFlags} ${yquake2ZLibLinkerFlags})
 endif()
+if(YQ2_WITH_VNET)
+	target_link_libraries(q2ded vnet)
+endif()
+endif()
+
+# Native unit tests of the networking code (also scripts/test-native-unit.sh).
+if(NOT EMSCRIPTEN)
+	option(YQ2_BUILD_TESTS "Build the native unit tests (ctest)" ON)
+	if(YQ2_BUILD_TESTS)
+		enable_testing()
+		add_executable(test_net_frag ${CMAKE_SOURCE_DIR}/tests/net/test_net_frag.c
+				${BACKENDS_SRC_DIR}/generic/net_frag.c)
+		target_include_directories(test_net_frag PRIVATE ${BACKENDS_SRC_DIR}/generic/header)
+		set_target_properties(test_net_frag PROPERTIES
+				RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test)
+		add_test(NAME net_frag COMMAND test_net_frag)
+		if(YQ2_WITH_VNET)
+			add_executable(test_frag_vnet_loopback
+					${CMAKE_SOURCE_DIR}/tests/net/test_frag_vnet_loopback.c
+					${BACKENDS_SRC_DIR}/generic/net_frag.c)
+			target_include_directories(test_frag_vnet_loopback PRIVATE ${BACKENDS_SRC_DIR}/generic/header)
+			target_link_libraries(test_frag_vnet_loopback vnet)
+			set_target_properties(test_frag_vnet_loopback PROPERTIES
+					RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test)
+			foreach(seed 1 2 3 4)
+				add_test(NAME frag_vnet_loopback_${seed} COMMAND test_frag_vnet_loopback ${seed})
+			endforeach()
+		endif()
+	endif()
 endif()
 
 # Build the game dynamic library
