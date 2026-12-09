@@ -310,6 +310,123 @@ TestExpiryAndEviction(void)
 }
 
 static void
+TestSourcePadding(void)
+{
+	netf_table_t *t = malloc(sizeof(*t));
+	netf_sender_t s;
+	netf_wire_t w[2];
+	uint8_t pkt[1400], out[1400];
+	netf_source_t a, b, c;
+
+	NETF_TableInit(t);
+	NETF_SenderInit(&s, 3);
+	Fill(pkt, sizeof(pkt), 60);
+
+	/* The same peer, with other bytes in the padding and in the tail of
+	   the IPv4 address (a copy of a vnet_addr need not keep them equal). */
+	memset(&a, 0x00, sizeof(a));
+	memset(&b, 0xFF, sizeof(b));
+	a.family = b.family = 4;
+	a.bytes[0] = b.bytes[0] = 10;
+	a.bytes[3] = b.bytes[3] = 2;
+	b.bytes[1] = b.bytes[2] = 0;       /* the tail, bytes 4..15, stays 0xFF */
+	a.port = b.port = 27910;
+	CHECK(memcmp(&a, &b, sizeof(a)) != 0);
+
+	NETF_Encode(&s, NULL, pkt, 1400, w);
+	CHECK(DecodeExact(t, &a, w[0].data, w[0].len, out, sizeof(out), 0) == NETF_PENDING);
+	CHECK(DecodeExact(t, &b, w[1].data, w[1].len, out, sizeof(out), 0) == 1400);
+	CHECK(memcmp(out, pkt, 1400) == 0);
+
+	/* IPv6 uses all 16 bytes; another family or port is another source. */
+	memset(&a, 0, sizeof(a));
+	memset(&b, 0xFF, sizeof(b));
+	a.family = b.family = 6;
+	memset(a.bytes, 7, 16);
+	memset(b.bytes, 7, 16);
+	a.port = b.port = 1;
+	c = a;
+	c.bytes[15] = 8;
+	NETF_Encode(&s, NULL, pkt, 1400, w);
+	CHECK(DecodeExact(t, &a, w[0].data, w[0].len, out, sizeof(out), 0) == NETF_PENDING);
+	CHECK(DecodeExact(t, &c, w[1].data, w[1].len, out, sizeof(out), 0) == NETF_PENDING);
+	CHECK(DecodeExact(t, &b, w[1].data, w[1].len, out, sizeof(out), 0) == 1400);
+	free(t);
+}
+
+static void
+TestClockStepBack(void)
+{
+	netf_table_t *t = malloc(sizeof(*t));
+	netf_sender_t s;
+	netf_wire_t w[2];
+	uint8_t pkt[1400], out[1400];
+	netf_source_t from = Src(2, 9);
+
+	NETF_TableInit(t);
+	NETF_SenderInit(&s, 0);
+	Fill(pkt, sizeof(pkt), 70);
+	NETF_Encode(&s, NULL, pkt, 1400, w);
+	CHECK(DecodeExact(t, &from, w[0].data, w[0].len, out, sizeof(out), 5000) == NETF_PENDING);
+	/* The clock is now far behind; the entry must still age out. */
+	NETF_Expire(t, 100);
+	CHECK(t->stats.expired == 0);
+	NETF_Expire(t, 1100);
+	CHECK(t->stats.expired == 1);
+	free(t);
+}
+
+static void
+TestEvictionOrder(void)
+{
+	netf_table_t *t = malloc(sizeof(*t));
+	netf_sender_t s;
+	netf_wire_t first[2], w[2], x[2];
+	uint8_t pkt[1400], out[1400];
+	netf_source_t from = Src(2, 11);
+	int i;
+
+	NETF_TableInit(t);
+	NETF_SenderInit(&s, 0);
+	Fill(pkt, sizeof(pkt), 80);
+
+	/* NETF_SLOTS - 1 waiting entries, the first one the oldest... */
+	for (i = 0; i < NETF_SLOTS - 1; i++)
+	{
+		NETF_Encode(&s, NULL, pkt, 1400, w);
+
+		if (i == 0)
+		{
+			first[0] = w[0];
+			first[1] = w[1];
+		}
+
+		CHECK(DecodeExact(t, &from, w[0].data, w[0].len, out, sizeof(out), (uint64_t)i) == NETF_PENDING);
+	}
+
+	/* ...and a delivered one, the newest: the table is full. */
+	NETF_Encode(&s, NULL, pkt, 1400, x);
+	CHECK(DecodeExact(t, &from, x[0].data, x[0].len, out, sizeof(out), 100) == NETF_PENDING);
+	CHECK(DecodeExact(t, &from, x[1].data, x[1].len, out, sizeof(out), 100) == 1400);
+
+	/* A new packet takes the delivered entry, not the oldest waiting one. */
+	NETF_Encode(&s, NULL, pkt, 1400, w);
+	CHECK(DecodeExact(t, &from, w[0].data, w[0].len, out, sizeof(out), 101) == NETF_PENDING);
+	CHECK(t->stats.evicted == 0);
+	CHECK(DecodeExact(t, &from, first[1].data, first[1].len, out, sizeof(out), 102) == 1400);
+
+	/* Only when every slot is waiting is a waiting one evicted. */
+	for (i = 0; i < NETF_SLOTS; i++)
+	{
+		NETF_Encode(&s, NULL, pkt, 1400, w);
+		DecodeExact(t, &from, w[0].data, w[0].len, out, sizeof(out), 103);
+	}
+
+	CHECK(t->stats.evicted > 0);
+	free(t);
+}
+
+static void
 TestIdWrap(void)
 {
 	netf_sender_t s;
@@ -397,11 +514,17 @@ TestMalformed(void)
 	wire[0] = 0x11;
 	wire[2] = 0;
 	wire[3] = 9;
-	wire[1] = 0x03;             /* count 3 */
-	CHECK(DecodeExact(t, &from, wire, 100, out, sizeof(out), 0) == NETF_DROP_BADFRAG);
+	wire[1] = 0x03;             /* count 3, slice 0 of the right size */
+	CHECK(DecodeExact(t, &from, wire, NETF_WIRE_MAX, out, sizeof(out), 0) == NETF_DROP_BADFRAG);
 	wire[1] = 0x01;             /* count 1 */
-	CHECK(DecodeExact(t, &from, wire, 100, out, sizeof(out), 0) == NETF_DROP_BADFRAG);
+	CHECK(DecodeExact(t, &from, wire, NETF_WIRE_MAX, out, sizeof(out), 0) == NETF_DROP_BADFRAG);
 	wire[1] = 0x00;             /* count 0 */
+	CHECK(DecodeExact(t, &from, wire, NETF_WIRE_MAX, out, sizeof(out), 0) == NETF_DROP_BADFRAG);
+	wire[1] = 0x13;             /* count 3, slice 1 */
+	CHECK(DecodeExact(t, &from, wire, 100, out, sizeof(out), 0) == NETF_DROP_BADFRAG);
+	wire[1] = 0x11;             /* count 1, slice 1 */
+	CHECK(DecodeExact(t, &from, wire, 100, out, sizeof(out), 0) == NETF_DROP_BADFRAG);
+	wire[1] = 0x10;             /* count 0, slice 1 */
 	CHECK(DecodeExact(t, &from, wire, 100, out, sizeof(out), 0) == NETF_DROP_BADFRAG);
 	wire[1] = 0x22;             /* index 2 of 2 */
 	CHECK(DecodeExact(t, &from, wire, 100, out, sizeof(out), 0) == NETF_DROP_BADFRAG);
@@ -575,6 +698,9 @@ main(void)
 	TestOutOfOrderAndDuplicates();
 	TestSources();
 	TestExpiryAndEviction();
+	TestSourcePadding();
+	TestClockStepBack();
+	TestEvictionOrder();
 	TestIdWrap();
 	TestMalformed();
 	TestSmallOutput();

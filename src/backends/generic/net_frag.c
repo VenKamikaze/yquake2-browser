@@ -104,11 +104,30 @@ Drop(netf_table_t *t, int reason)
 	return reason;
 }
 
-/* Age of an entry; a clock that went backwards counts as 0. */
+/*
+ * Age of an entry. A clock that went backwards re-stamps the entry with
+ * the new time, so that it still expires and is not the newest for eviction.
+ */
 static uint64_t
-Age(const netf_slot_t *e, uint64_t now_ms)
+Age(netf_slot_t *e, uint64_t now_ms)
 {
-	return (now_ms > e->first_ms) ? now_ms - e->first_ms : 0;
+	if (now_ms < e->first_ms)
+	{
+		e->first_ms = now_ms;
+	}
+
+	return now_ms - e->first_ms;
+}
+
+/* Same source? Field by field, padding bytes and the unused tail of an
+   IPv4 address do not count (as vnet_addr_equal). */
+static int
+SameSource(const netf_source_t *a, const netf_source_t *b)
+{
+	size_t n = (a->family == 4) ? 4 : sizeof(a->bytes);
+
+	return a->family == b->family && a->port == b->port &&
+			memcmp(a->bytes, b->bytes, n) == 0;
 }
 
 void
@@ -142,7 +161,7 @@ Find(netf_table_t *t, const netf_source_t *from, uint16_t id)
 		netf_slot_t *e = &t->slots[i];
 
 		if (e->state != SLOT_FREE && e->id == id &&
-				memcmp(&e->source, from, sizeof(*from)) == 0)
+				SameSource(&e->source, from))
 		{
 			return e;
 		}
@@ -222,7 +241,7 @@ NETF_Decode(netf_table_t *t, const netf_source_t *from, const void *wire,
 
 			if (n > 0)
 			{
-				memcpy(out, w + 1, n);
+				memmove(out, w + 1, n);
 			}
 
 			t->stats.recv_whole++;

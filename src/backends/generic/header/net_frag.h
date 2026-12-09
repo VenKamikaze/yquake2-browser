@@ -89,8 +89,9 @@ typedef struct
 
 /*
  * Who sent a datagram. Layout of vnet_addr (family, 16 address bytes, port)
- * so the driver copies one into the other. Zero it before filling it in:
- * keys are compared bytewise, unused bytes must be zero.
+ * so the driver copies one into the other. Sources are compared field by
+ * field (family, port, 4 or 16 address bytes), never bytewise: padding and
+ * the unused tail of an IPv4 address do not matter.
  */
 typedef struct
 {

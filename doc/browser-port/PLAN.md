@@ -707,8 +707,7 @@ sequential is safer.
     drop reason (`NETF_DROP_*`, test with `NETF_IsDrop`), because 0 cannot
     mean both "incomplete" and "empty packet". `NETF_Encode(sender, stats,
     pkt, len, out[2])` returns 1 or 2. The source of a datagram is a
-    `netf_source_t` (the layout of `vnet_addr`; zero it before filling it,
-    keys are compared bytewise). State is `netf_sender_t` (id counter) and
+    `netf_source_t` (the layout of `vnet_addr`; compared field by field). State is `netf_sender_t` (id counter) and
     `netf_table_t` (slots and counters) per socket.
   - Edge-case rules: slice 0 must be exactly 1096 bytes and slice 1 1..1096
     (a sender cannot produce anything else, so anything else is
@@ -722,8 +721,11 @@ sequential is safer.
     repeats. Table: 32 slots (about 70 KB per socket); the oldest done entry,
     else the oldest waiting one, is evicted when it is full; the first
     version had 8 slots and evicted waiting entries at the test's send rate
-    once duplicates were counted. A clock that steps back counts as no time
-    passed.
+    once duplicates were counted. A clock that steps back re-stamps the
+    waiting entries with the new time (so they still expire). Sources are
+    compared field by field (family, port, 4 or 16 address bytes), never
+    with `memcmp`, because `vnet_addr` has padding. `NETF_Decode`'s clock
+    is already `uint64_t`.
   - The loopback test sends one packet per 8 virtual ms (about a client's
     rate; at 1 ms the table evicts, which is also what a real server
     flooded with fragments would do) with the plan's impairment on the
@@ -735,6 +737,11 @@ sequential is safer.
 
 ### C4. vnet net driver and rooms in the engine (native first)
 
+- **Shim use (from the C3 review):** seed each socket's `NETF_SenderInit`
+  id randomly (per vnet context), and give `NETF_Decode` `vnet_time()` (64
+  bit), not `Sys_Milliseconds()` (an `int` that wraps). Otherwise a restarted
+  sender that gets the same address within 1 s can have a stale slice 1
+  joined to a new slice 0, and netchan has no checksum to notice.
 - **Goal:** the shared driver works natively: a native `q2ded` or native
   client hosts or joins rooms over relay-UDP with Quake's full protocol,
   fragmented packets included; plain UDP is unchanged without a relay.

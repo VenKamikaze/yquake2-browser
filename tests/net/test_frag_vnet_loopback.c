@@ -171,7 +171,6 @@ main(int argc, char **argv)
 	stx = vnet_open(tx, 0);
 	srx = vnet_open(rx, 27910);
 	CHECK(stx >= 0 && srx >= 0);
-	CHECK(vnet_local_addr(rx, srx, &rxaddr) == VNET_OK);
 	CHECK(vnet_resolve(rx, "127.1.0.2:27910", &rxaddr) == VNET_OK);
 
 	NETF_SenderInit(&sender, (uint16_t)Rand());
@@ -322,9 +321,9 @@ main(int argc, char **argv)
 			}
 		}
 
-		/* Mostly distinct content: nearly every sent packet is accounted for. */
+		/* Loss is 5 %, so about 94 % of the distinct packets get through. */
 		printf("distinct packets delivered at least once: %ld, never: %ld\n", fully, never);
-		CHECK(fully + never == NPACKETS);
+		CHECK(fully + never == NPACKETS && fully > NPACKETS * 85 / 100);
 	}
 
 	for (i = 0; i < NPACKETS; i++)
