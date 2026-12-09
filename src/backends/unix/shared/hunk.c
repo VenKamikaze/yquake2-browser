@@ -40,9 +40,10 @@
 
 /*
  * Emscripten can't unmap part of a mapping, so the hunk is a plain
- * heap block there. Hunk_End() shrinks it in place; the allocator
- * never moves a block that gets smaller, which is checked anyway,
- * because the pointers already handed out must stay valid.
+ * heap block there. Hunk_End() shrinks it in place: dlmalloc (pinned
+ * with -sMALLOC=dlmalloc in CMakeLists.txt) never moves a block that
+ * gets smaller, mimalloc does. It's checked anyway, because the
+ * pointers already handed out must stay valid.
  */
 
 #include <stdlib.h>

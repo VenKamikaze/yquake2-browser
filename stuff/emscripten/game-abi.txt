@@ -1,3 +1,12 @@
+# C library functions the engine's main module (quake2.wasm) exports for
+# game modules (game.wasm), one per line with a leading _. Lines starting
+# with # are comments. CMakeLists.txt passes the list to
+# -sEXPORTED_FUNCTIONS; check-game-abi.sh checks game.wasm against it.
+#
+# Not supported in game modules for now: setjmp()/longjmp(). They need
+# __wasm_setjmp, __wasm_setjmp_test, __wasm_longjmp and the __c_longjmp
+# exception tag from the engine, which it doesn't export (the tag can't be
+# exported through this list). check-game-abi.sh rejects such modules.
 ___errno_location
 ___small_fprintf
 ___small_printf

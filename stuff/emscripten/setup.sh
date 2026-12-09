@@ -14,7 +14,8 @@
 # Environment:
 #   DEPS_DIR   where everything goes (default: <repo>/build-deps)
 #   EMSDK_DIR  emsdk checkout (default: $DEPS_DIR/emsdk); an existing
-#              installation of the pinned version is reused as is
+#              emsdk with the pinned version active is reused as is, one
+#              without it is refused unless this script created it
 #   SDL3_DIR   SDL 3 checkout (default: $DEPS_DIR/SDL3); an existing
 #              checkout of the pinned tag is reused as is
 #
@@ -53,12 +54,24 @@ emsdk_installed()
 	grep -q "\"$EMSDK_VERSION\"" "$EMSDK_DIR/upstream/emscripten/emscripten-version.txt" 2>/dev/null
 }
 
+# An emsdk this script did not create (no marker file; an empty directory
+# is fine) is only used if it already has the pinned version active; it is
+# never modified.
+emsdk_marker="$EMSDK_DIR/.git/yq2-setup-managed"
+
 if emsdk_installed; then
 	log "emsdk $EMSDK_VERSION found in $EMSDK_DIR"
+elif [ -n "$(ls -A "$EMSDK_DIR" 2>/dev/null)" ] && [ ! -f "$emsdk_marker" ]; then
+	log "$EMSDK_DIR exists but has no active Emscripten $EMSDK_VERSION, and it was not"
+	log "created by this script, so it is left alone. Either run there:"
+	log "  ./emsdk install $EMSDK_VERSION && ./emsdk activate $EMSDK_VERSION"
+	log "or set EMSDK_DIR to a new directory."
+	exit 1
 else
 	log "installing emsdk $EMSDK_VERSION into $EMSDK_DIR"
 	if [ ! -d "$EMSDK_DIR/.git" ]; then
 		git init -q "$EMSDK_DIR"
+		touch "$emsdk_marker"
 		git -C "$EMSDK_DIR" remote add origin https://github.com/emscripten-core/emsdk.git
 	fi
 	if [ "$(git -C "$EMSDK_DIR" rev-parse -q --verify HEAD 2>/dev/null || true)" != "$EMSDK_COMMIT" ]; then

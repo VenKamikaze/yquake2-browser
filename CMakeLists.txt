@@ -790,13 +790,18 @@ if(EMSCRIPTEN)
 	set(yquake2EmGameABI ${CMAKE_SOURCE_DIR}/stuff/emscripten/game-abi.txt)
 	set(yquake2EmExports ${CMAKE_BINARY_DIR}/main-exports.txt)
 	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${yquake2EmGameABI})
-	file(READ ${yquake2EmGameABI} yquake2EmExportsContent)
-	file(CONFIGURE OUTPUT ${yquake2EmExports} CONTENT "${yquake2EmExportsContent}_main\n" @ONLY)
+	file(STRINGS ${yquake2EmGameABI} yquake2EmExportsList REGEX "^_")
+	list(APPEND yquake2EmExportsList _main)
+	list(JOIN yquake2EmExportsList "\n" yquake2EmExportsContent)
+	file(CONFIGURE OUTPUT ${yquake2EmExports} CONTENT "${yquake2EmExportsContent}\n" @ONLY)
 
 	# Link options of every main module (quake2 and the gameload test).
+	# dlmalloc is pinned because the hunk (src/backends/unix/shared/hunk.c)
+	# needs realloc() to shrink blocks in place, which mimalloc doesn't.
 	set(yquake2EmMainLinkOptions
 		-sMAIN_MODULE=${YQ2_EM_MAIN_MODULE}
 		-sEXPORTED_FUNCTIONS=@${yquake2EmExports}
+		-sMALLOC=dlmalloc
 		-sALLOW_MEMORY_GROWTH
 		-sINITIAL_MEMORY=64MB
 		-sSTACK_SIZE=8MB

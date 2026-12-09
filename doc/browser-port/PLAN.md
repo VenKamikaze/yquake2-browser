@@ -374,8 +374,26 @@ care; C6 needs C2 and C5.
     450 245 / 127 042. With `-DYQ2_EM_MAIN_MODULE=1` (comparison only):
     `quake2.wasm` 2 464 019 / 956 700, `quake2.js` 610 782 / 135 833,
     i.e. `MAIN_MODULE=2` saves ~0.99 MB raw / ~0.43 MB gzipped on the wasm.
+  - Fix pass after review:
+    - `setup.sh` modifies only an emsdk it created itself (marker file
+      `.git/yq2-setup-managed`; an empty `EMSDK_DIR` counts as new). An
+      existing emsdk without 6.0.13 active is refused with instructions,
+      never re-fetched, checked out or re-activated.
+    - `-sMALLOC=dlmalloc` is pinned in the main-module flags: the hunk's
+      `Hunk_End` needs `realloc` to shrink in place (dlmalloc and emmalloc
+      do; mimalloc moved blocks in a reviewer's test).
+    - **setjmp/longjmp inside game modules is unsupported for now.** A side
+      module using them imports `__wasm_setjmp`, `__wasm_setjmp_test`,
+      `__wasm_longjmp` and the `__c_longjmp` exception tag; the engine
+      exports none of them and a tag can't go through `EXPORTED_FUNCTIONS`,
+      so `dlopen` would fail. `check-game-abi.sh` rejects such modules with
+      an explanation (verified with a small setjmp side module). baseq2
+      doesn't use setjmp; `gi.error` longjmps in the engine, which works.
+    - `game-abi.txt` may contain `#` comment lines (filtered by CMake and
+      the check script) and documents the above.
   - Not done here (C2): `quake2.html` in Chromium currently stops at the
-    "shouldn't be run as root" check, as expected.
+    "shouldn't be run as root" check, as expected. The root-check skip
+    under `__EMSCRIPTEN__` belongs to C2.
 
 ### C2. Runtime bring-up: main loop, platform layer, data loading, single player
 

@@ -29,6 +29,7 @@ if [ ! -f "$abi" ]; then
 	exit 1
 fi
 
+# The check is JavaScript in single quotes: no single quote inside it.
 exec "$NODE" -e '
 "use strict";
 const fs = require("fs");
@@ -36,13 +37,17 @@ const [game, abi] = process.argv.slice(1);
 
 // Imports every side module has; the dynamic linker provides them.
 const runtime = new Set(["memory", "__indirect_function_table",
-	"__stack_pointer", "__memory_base", "__table_base", "__c_longjmp",
-	"__cpp_exception"]);
+	"__stack_pointer", "__memory_base", "__table_base"]);
+// What setjmp()/longjmp() in a side module imports (wasm exception
+// handling). The engine exports none of it, the __c_longjmp tag cannot be
+// exported at all, so a game using setjmp() fails to load.
+const sjlj = new Set(["__wasm_setjmp", "__wasm_setjmp_test",
+	"__wasm_longjmp", "__c_longjmp"]);
 // Exports the linker adds to every side module.
 const linker = new Set(["__wasm_apply_data_relocs", "__wasm_call_ctors"]);
 
 const allowed = new Set(fs.readFileSync(abi, "utf8").split(/\r?\n/)
-	.map((l) => l.trim()).filter((l) => l !== "")
+	.map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"))
 	.map((l) => l.startsWith("_") ? l.slice(1) : l));
 
 let mod;
@@ -54,12 +59,15 @@ try {
 }
 
 const missing = [];
+const setjmp = [];
 let functions = 0;
 
 for (const imp of WebAssembly.Module.imports(mod)) {
 	const what = `${imp.module}.${imp.name} (${imp.kind})`;
 
-	if (imp.module === "env" && imp.kind === "function") {
+	if (imp.module === "env" && sjlj.has(imp.name)) {
+		setjmp.push(what);
+	} else if (imp.module === "env" && imp.kind === "function") {
 		functions++;
 		if (!allowed.has(imp.name)) {
 			missing.push(what);
@@ -91,12 +99,21 @@ if (exports.length > 1) {
 		" (build the game with -fvisibility=hidden)");
 }
 
+if (setjmp.length > 0) {
+	console.error(`check-game-abi: ${game} uses setjmp()/longjmp(), which game modules ` +
+		`cannot do (yet): the engine cannot provide ${setjmp.join(", ")}. ` +
+		"Remove setjmp()/longjmp() from the game; gi.error() is fine.");
+}
+
 if (missing.length > 0) {
 	console.error(`check-game-abi: ${game} imports symbols the engine does not export:`);
 	for (const m of missing) {
 		console.error(`  ${m}`);
 	}
 	console.error(`check-game-abi: add C library functions to ${abi} (with a leading _) and rebuild the engine`);
+}
+
+if (setjmp.length > 0 || missing.length > 0) {
 	process.exit(1);
 }
 
