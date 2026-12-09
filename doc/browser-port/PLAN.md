@@ -1147,6 +1147,16 @@ sequential is safer.
       host's server 10.0 frames/s overall and in the last minute, the
       joiner 10.0 snapshots/s, 0 drawn, longest gap 47 ms (400 s: 29840
       passes, 21768 wake, 8007 ticker, 65 timer).
+    - After the review fixes, `node tests/web/netplay.js` twice: 158
+      checks, 0 failed, both runs (rates as above; `csp-self` ticker from
+      `web/ticker.js`, 1 try, 0 violations; `csp-none` 2 tries, 2
+      violations in 33 s hidden, host 10.0 frames/s; `frozen-long` "This
+      page was frozen for 16 s: ..."). `native-joiners` 10 of 10 alone
+      (failed 1 in 1 to 3 before `hostRoom`). Failure proofs as before
+      (`nogate` now with a single-player page: 252 hidden passes, 120
+      server frames in 12 s). `real-hidden` 60 s: 10.0 frames/s, ticker
+      from the file, 0 drawn. `tests/net/test-relay.sh`'s `client` case
+      leaves no `/tmp/xvfb-run.*` behind (TMPDIR in its own directory).
     - Also passed: `tests/net/test-relay.sh`, `test-relay-errors.sh`,
       `scripts/test-native-unit.sh`, `make -j4 WITH_SDL3=no`,
       `WITH_VNET=no`, CMake native (`-DYQ2_BUILD_CLIENT=OFF`) with ctest,
