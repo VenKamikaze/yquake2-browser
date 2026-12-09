@@ -21,6 +21,8 @@
 #
 # web/config.js is copied too: a deployed site edits its own copy, not
 # build-web/release/config.js, which every build overwrites.
+# Adapted from doomlegacy-browser scripts/build-wasm.sh (copying the page into
+# the build output, clean); the build itself is CMake's (C1).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

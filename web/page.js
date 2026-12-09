@@ -17,11 +17,11 @@
 //   persist=0        no IndexedDB: config and saved games are in memory only
 //   nolock=1         never lock the pointer (a locked pointer stalls headless Chromium)
 //   audio=dummy      SDL's dummy audio driver
-//   fast=1           test pacing: the main loop runs from MessageChannel messages, not display frames
-//                    (Module.q2Fast; src/common/frame.c)
+//   fast=1           test pacing: the page runs the game's frames from MessageChannel messages, not display frames
+//                    (Module.q2Fast, Module.q2DriveFrames; src/common/frame.c)
 //   window.q2State   loading, ready, running, ended, error
 //   window.q2Out, q2Err  the game's output lines; window.q2Exit {code, message}; window.q2Starts
-//   window.q2Test    FS, pacing, readFile, writeFile, listFiles, syncNow
+//   window.q2Test    FS, pacing, pacedFrames, readFile, writeFile, listFiles, syncNow
 (function () {
   'use strict';
 
@@ -123,8 +123,28 @@
       finish('The game crashed: ' + describe(what) + '\nReload the page to try again.', true);
     }
   };
-  if (TEST) {
-    if (params.get('fast') === '1') { Module.q2Fast = 1; }
+  // Test pacing (fast=1): the page runs the game's frames itself, one per MessageChannel message, instead of one per
+  // display frame (src/common/frame.c, Sys_WebFrame). Messages are not throttled in a hidden tab: later chunks wake
+  // the game this way while the tab is hidden. Module.q2Pacing counts the frames run so.
+  if (TEST && params.get('fast') === '1') {
+    Module.q2Fast = 1;
+    Module.q2DriveFrames = function (frame) {
+      var ch = new MessageChannel();
+      var stat = Module.q2Pacing = { how: 'message', frames: 0 };
+      ch.port1.onmessage = function () {
+        if (ended) { return; }
+        stat.frames++;
+        try {
+          frame();
+        } catch (e) {
+          if (e && e.name === 'ExitStatus') { return; }     // exit(): Module.onExit says the rest
+          if (e === 'unwind') { ch.port2.postMessage(0); return; }
+          throw e;                                         // the page's error handler shows it; no more frames
+        }
+        ch.port2.postMessage(0);
+      };
+      ch.port2.postMessage(0);
+    };
   }
 
   // A trap in WebAssembly would otherwise freeze the picture. Errors from elsewhere (an extension) are logged.
@@ -430,7 +450,8 @@
     testInfoEl.textContent = 'test mode: args=' + JSON.stringify(gameArgs()) + ' persist=' + PERSIST + ' fast=' + !!Module.q2Fast;
     window.q2Test = {
       get FS() { return FS; },
-      get pacing() { return Module.q2Pacing || 'frame'; },     // 'message' with fast=1 (src/common/frame.c)
+      get pacing() { return Module.q2Pacing ? Module.q2Pacing.how : 'frame'; },   // 'message' with fast=1
+      get pacedFrames() { return Module.q2Pacing ? Module.q2Pacing.frames : 0; },
       start: start,
       readFile: function (name) { try { return FS.readFile(name); } catch (e) { return null; } },
       writeFile: function (name, bytes) { FS.writeFile(name, bytes); },

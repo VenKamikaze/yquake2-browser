@@ -460,7 +460,11 @@ Sys_FindClose(void)
    same at build time). Writes the names of the missing symbols,
    separated by spaces, into 'out' and returns their number (0: all
    there, -1: the file couldn't be read as WebAssembly, -2: this build
-   has no symbol table to check against). */
+   has no symbol table to check against). It compares with the dynamic
+   linker's own table (wasmImports, GOT), i.e. with what dlopen() will
+   resolve, JavaScript library functions included; a renamed table
+   makes it say so and skip the check. The extra compile of the module
+   takes about a millisecond for baseq2. */
 EM_JS(int, web_missing_imports, (const char *path, char *out, int outlen), {
 	if (typeof wasmImports === 'undefined' || typeof GOT === 'undefined') {
 		return -2;
@@ -570,8 +574,9 @@ Sys_GetGameAPI(void *parms)
 
 			if (n == -2)
 			{
-				Com_DPrintf("%s: can't check the imports of %s in this build\n",
-					__func__, name);
+				Com_Printf("Loading library: can't check the imports of %s: "
+					"this build's loader has no symbol table to compare with\n",
+					name);
 			}
 			else if (n == -1)
 			{

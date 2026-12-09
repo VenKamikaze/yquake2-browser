@@ -18,7 +18,8 @@
 #                   deleted afterwards
 #
 # Quake II refuses to run as root (src/backends/unix/main.c). Run as root, as
-# in a container, this starts the server as nobody:nogroup with setpriv(1);
+# in a container, this starts the server as nobody (and nobody's group) with
+# setpriv(1);
 # the home directory is made writable for it and the data must be readable.
 # The game module is the one next to the server (release/baseq2/game.so). The
 # output is the server's own; the exit status is the server's.
@@ -62,8 +63,9 @@ mkdir -p "$home/.local/share"
 run=()
 if [ "$(id -u)" = 0 ]; then
 	command -v setpriv >/dev/null 2>&1 || { echo "run-headless.sh: running as root and no setpriv(1) (util-linux)" >&2; exit 2; }
-	chown nobody:nogroup "$home" "$home/.local" "$home/.local/share"
-	run=(setpriv --reuid=nobody --regid=nogroup --clear-groups)
+	group="$(id -gn nobody)"	# nogroup on Debian, nobody on Arch
+	chown "nobody:$group" "$home" "$home/.local" "$home/.local/share"
+	run=(setpriv --reuid=nobody --regid="$group" --clear-groups)
 fi
 
 cd "$home"

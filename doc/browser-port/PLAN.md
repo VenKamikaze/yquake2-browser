@@ -519,12 +519,23 @@ sequential is safer.
     `emscripten_set_main_loop(..., 0, 1)` (requestAnimationFrame);
     `Sys_WebFrame` computes the elapsed time, clamps it to 0..250 ms
     (`WEB_MAX_FRAME_USEC`), sets `curtime` and calls `Qcommon_Frame`. It is
-    the only per-frame entry point. Test pacing `?test=1&fast=1`
-    (`Module.q2Fast`): Emscripten's `EM_TIMING_SETIMMEDIATE` timing with
-    `MainLoop.setImmediate` replaced by a `MessageChannel` post (sets
-    `Module.q2Pacing = 'message'`, which the smoke test checks). This uses
-    the generated JS's internal `MainLoop` (no closure compiler here); if it
-    is missing, display frames are used with a message.
+    the only per-frame entry point (exported, `Module._Sys_WebFrame`).
+    **rAF always (fix pass):** SDL3's Emscripten backend turns the
+    renderer's `SDL_GL_SetSwapInterval(r_vsync)` (at each renderer start,
+    applied at its next event pump) into `emscripten_set_main_loop_timing`:
+    `r_vsync 0` meant `setTimeout(0)`, which a browser keeps running,
+    throttled, in a hidden tab, against D10 (a hidden single-player game
+    pauses). `Sys_WebFrame` therefore puts the timing back to
+    `EM_TIMING_RAF, 1` after each frame when it differs: the browser paces
+    the game and `r_vsync` has no effect in the browser. Test pacing
+    `?test=1&fast=1` (`Module.q2Fast`): the page drives the frames itself:
+    `Qcommon_Mainloop` hands `Module._Sys_WebFrame` to the page's
+    `Module.q2DriveFrames` (`web/page.js`), which calls it from its own
+    `MessageChannel` messages (counted in `Module.q2Pacing.frames`), and
+    leaves with `emscripten_exit_with_live_runtime()` instead of setting up
+    Emscripten's main loop (whose timing SDL would rewrite: the first
+    version replaced `MainLoop.setImmediate`, and SDL's swap interval put
+    it back on rAF, unnoticed by a test that only checked a flag).
   - **Native change in `Qcommon_Frame`:** with vsync reported active the
     target frame rate came from `GLimp_GetRefreshRate()` alone, and a
     refresh rate of 0 (always so in the browser; also natively under Xvfb:
@@ -549,7 +560,13 @@ sequential is safer.
     1 symbol this engine doesn't export (see scripts/game-abi.txt): strtok")
     and the load fails as a missing game does (`ERR_DROP` "failed to load
     game DLL", the loop goes on). It reads Emscripten internals
-    (`wasmImports`, `GOT`); without them it skips the check. A loaded
+    (`wasmImports`, `GOT`), i.e. the dynamic linker's own table, so it
+    checks what `dlopen` will resolve, JavaScript library functions
+    included (kept over comparing with the embedded `game-abi.txt`, which
+    lists what the engine is meant to export, not what it does); without
+    those internals it skips the check and says so with `Com_Printf`
+    ("can't check the imports of ..."), so a renamed internal shows in the
+    output. The extra compile takes about 1 ms for baseq2. A loaded
     module is announced as "Loaded game module: <path>" (Emscripten only;
     natively the line stays `Com_MDPrintf`).
   - Page (`web/`, adapted from `DL:web/` with attribution): `config.js`
@@ -596,8 +613,15 @@ sequential is safer.
   - Sizes (Release, raw / `gzip -9`): `quake2.wasm` 1 469 242 / 521 983,
     `quake2.js` 281 194 / 65 933, `baseq2/game.wasm` 450 245 (unchanged).
   - Acceptance as run here (demo data from `scripts/fetch-test-data.sh`):
-    1–3 and 5: `node tests/web/smoke.js` (21 checks: timedemo summary,
-    `Loaded game module: /q2/baseq2/game.wasm`, MessageChannel pacing,
+    1–3 and 5: `node tests/web/smoke.js` (timedemo summary,
+    `Loaded game module: /q2/baseq2/game.wasm`, fast pacing counted (fix
+    pass: during the timedemo >= 633 frames run by the page, as many
+    `MessagePort` posts, no `requestAnimationFrame`), normal pacing in a
+    second game (rAF >= 20/s, no `setTimeout(0)`, with `r_vsync 0`, then
+    `r_vsync 1; vid_restart` and `r_vsync 0; vid_restart`, picture drawn
+    afterwards; 29 checks in all; against the build of the first version
+    the 4 pacing checks fail: rAF in fast mode, `setTimeout(0)` with
+    `r_vsync 0`),
     canvas after `map demo1` ~37% lit, `map doesnotexist` → "Can't find
     maps/doesnotexist.bsp" and a later `echo` still runs, `quit` → end
     state, status 0, no output afterwards, no exceptions, no page or
@@ -896,7 +920,8 @@ sequential is safer.
   with the licence attached.
 - **Root:** this environment runs as root and `unix/main.c` refuses to, so
   native tests start `q2ded`/`quake2` with `setpriv --reuid=nobody
-  --regid=nogroup --clear-groups` and a writable `HOME`. Upstream's check
+  --regid="$(id -gn nobody)" --clear-groups` (`nogroup` on Debian, `nobody`
+  on Arch) and a writable `HOME`. Upstream's check
   stays.
 - **Native client:** no SDL dev packages are installed; after `apt-get
   update`, `apt-get install libsdl2-dev libgl-dev` resolves (dry run), and

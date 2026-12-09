@@ -172,10 +172,11 @@ Qcommon_Buildstring(void)
 /* The browser can't run an endless loop: the page must get control
    back after every frame. So the main loop is a function the browser
    calls, Sys_WebFrame(), and it's the only per-frame entry point. It
-   is called once per display frame (requestAnimationFrame) and, in
-   later chunks, also by the page to run a pass while the tab is hidden
-   (a network game must keep going then). No ASYNCIFY: nothing in Quake
-   II waits in a loop besides the main loop. */
+   is called once per display frame (requestAnimationFrame) by
+   Emscripten's main loop, or, with the page's test pacing, by the
+   page itself (later chunks: also to run a pass while the tab is
+   hidden, as a network game must keep going then). No ASYNCIFY:
+   nothing in Quake II waits in a loop besides the main loop. */
 
 /* A frame never accounts for more than this much time. After a long
    gap (a hidden or frozen tab, a slow load) the server and the client
@@ -185,7 +186,33 @@ Qcommon_Buildstring(void)
 
 static long long web_oldtime;
 
-void
+/* The page calls Sys_WebFrame() itself (test pacing), there is no
+   Emscripten main loop. */
+static qboolean web_page_driven;
+
+/* SDL's Emscripten backend turns SDL_GL_SetSwapInterval() into a
+   change of the main loop's timing: interval 0 (r_vsync 0) makes it
+   run from setTimeout(0), which a browser keeps running, throttled,
+   in a hidden tab, so a hidden single-player game wouldn't pause. The
+   renderer sets the swap interval at each start (vid_restart), and
+   SDL applies it at its next event pump, inside a frame. So after
+   each frame the timing is put back to one pass per display frame,
+   before Emscripten schedules the next pass: the browser paces the
+   game, r_vsync has no effect here. */
+static void
+Sys_WebKeepDisplayTiming(void)
+{
+	int mode = 0, value = 0;
+
+	emscripten_get_main_loop_timing(&mode, &value);
+
+	if (mode != EM_TIMING_RAF || value != 1)
+	{
+		emscripten_set_main_loop_timing(EM_TIMING_RAF, 1);
+	}
+}
+
+EMSCRIPTEN_KEEPALIVE void
 Sys_WebFrame(void)
 {
 	long long newtime = Sys_Microseconds();
@@ -206,35 +233,24 @@ Sys_WebFrame(void)
 	curtime = (int)(newtime / 1000ll);
 
 	Qcommon_Frame((int)usec);
+
+	if (!web_page_driven)
+	{
+		Sys_WebKeepDisplayTiming();
+	}
 }
 
-/* Test pacing (the page's ?test=1&fast=1, Module.q2Fast): the main
-   loop runs from messages through a MessageChannel instead of display
-   frames, as fast as the page allows. Messages aren't throttled in
-   hidden tabs, so this is also the mechanism of the hidden passes.
-   Emscripten's "setImmediate" main loop timing is used with its
-   scheduling function replaced. Returns 1 if the page asked for it. */
-EM_JS(int, web_fast_pacing, (void), {
-	if (!Module.q2Fast) {
+/* Test pacing (the page's ?test=1&fast=1, Module.q2Fast): the page
+   calls Sys_WebFrame() from its own MessageChannel messages, as fast
+   as it allows, instead of Emscripten's main loop (whose timing SDL
+   rewrites). Messages aren't throttled in hidden tabs, so this is
+   also the mechanism of the hidden passes. Returns 1 if the page took
+   over (Module.q2DriveFrames, web/page.js). */
+EM_JS(int, web_page_frames, (void), {
+	if (!Module.q2Fast || typeof Module.q2DriveFrames !== 'function') {
 		return 0;
 	}
-	if (typeof MainLoop === 'undefined') {
-		err('fast pacing: no MainLoop in this build, using display frames');
-		return 0;
-	}
-	var ch = new MessageChannel();
-	var queue = [];
-	ch.port1.onmessage = function () {
-		var f = queue.shift();
-		if (f) {
-			f();
-		}
-	};
-	MainLoop.setImmediate = function (f) {
-		queue.push(f);
-		ch.port2.postMessage(0);
-	};
-	Module.q2Pacing = 'message';
+	Module.q2DriveFrames(Module._Sys_WebFrame);
 	return 1;
 });
 
@@ -243,12 +259,11 @@ Qcommon_Mainloop(void)
 {
 	web_oldtime = Sys_Microseconds();
 
-	if (web_fast_pacing())
+	if (web_page_frames())
 	{
-		emscripten_set_main_loop(Sys_WebFrame, 0, 0);
-		emscripten_set_main_loop_timing(EM_TIMING_SETIMMEDIATE, 0);
-		/* Like the last argument 1 of emscripten_set_main_loop():
-		   main() doesn't return. */
+		web_page_driven = true;
+		/* main() doesn't return, as with the last argument 1 of
+		   emscripten_set_main_loop() below. */
 		emscripten_exit_with_live_runtime();
 	}
 	else
