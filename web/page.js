@@ -34,7 +34,8 @@
 //   window.q2Net     the network game as the game last reported it (Module.q2NetStatus) and the line shown
 //   window.q2Test    FS, pacing, pacedFrames, readFile, writeFile, listFiles, syncNow, command(text) (a console
 //                    command, run before the next frame), stats (Module.q2Stats), hidden (Module.q2Hidden.stat),
-//                    netPending (Module.q2NetPending)
+//                    netPending (Module.q2NetPending), holdLoad (Module.q2HoldLoad: the game's configstrings
+//                    requests wait while it is true)
 (function () {
   'use strict';
 
@@ -601,6 +602,10 @@
       // Module.q2NetPending: when the page last asked for a network game (lobby.js), 0 none
       get netPending() { return Module.q2NetPending || 0; },
       set netPending(t) { Module.q2NetPending = t; },
+      // while true, the game's requests for configstrings to its server wait (src/backends/emscripten/web.c): a
+      // client loading slowly, so that players can join while the host's own client still loads
+      get holdLoad() { return !!Module.q2HoldLoad; },
+      set holdLoad(v) { Module.q2HoldLoad = v ? 1 : 0; },
       relay: NET
     };
   }

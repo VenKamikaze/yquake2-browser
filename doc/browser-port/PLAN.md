@@ -1320,39 +1320,69 @@ sequential is safer.
       everything in order.
     - `SV_SendClientMessages` and `SV_SendPrepClientMessages` move whole
       records from the backlog into `netchan.message` before each
-      transmit, as far as they fit; an empty backlog is freed.
+      transmit, as far as they fit; an empty backlog is freed. A client
+      in the game gets at most about half a packet (`MAX_MSGLEN / 2`) of
+      it at a time, or one bigger message alone, so that its frame still
+      fits beside it ("dumped unreliable" otherwise); a loading client
+      gets a full packet's worth.
+    - With `developer 1` the server says when a client's backlog starts
+      ("Reliable backlog for NAME: N bytes wait to be sent, M more
+      queued"); the tests look for it.
     - Only a backlog past 64 KB (or one message bigger than a packet,
       which stock Quake II also could not send) drops the client, by the
-      old path (`netchan.message.overflowed`).
-    - The backlog is freed when the client is dropped (`SV_DropClient`,
-      which also makes room for its `svc_disconnect`), when a slot is
-      reused or taken over in `SVC_DirectConnect` (the relay zombie
-      reuse included), on a map change (`SV_Map`: what was queued
-      belongs to the old level; "changing" and "reconnect" follow), and
-      at `SV_Shutdown`.
+      old path (`netchan.message.overflowed`). Memory: at worst 64 KB per
+      client at once (`maxclients` × 64 KB, 16 MB for 256), and only
+      while a client is behind; nothing for one that never is.
+    - Leaving: `SV_DropClient` puts the `svc_disconnect` behind what is
+      queued (a kick's "You were kicked from the game" included); the
+      zombie is still sent what fits until its slot is freed (zombie
+      time over, timeouts), when the backlog is freed. A client already
+      overflowed is cleared first, so the disconnect gets in and no
+      nameless " overflowed" follows; if the backlog is full, only the
+      disconnect goes. Nothing more is queued for a client that has
+      left. The backlog is also freed when a slot is reused or taken
+      over in `SVC_DirectConnect` (the relay zombie reuse included), on
+      a map change (`SV_Map`: what was queued belongs to the old level;
+      "changing" and "reconnect" follow), and at `SV_Shutdown`.
     - Nothing changes on the wire (protocol 34): any client, stock
-      ones included, gets the same messages, in more packets. A
-      configstrings chunk is now sized for an empty buffer: if
-      something is already waiting in `netchan.message` it follows in
-      the next reliable packet (one round trip later) instead of being
-      cut short. (Stock skipped a configstring outright when 700 bytes
-      were already waiting; a download chunk overflowed with 360.)
+      ones included, gets the same messages, in more packets.
+    - The loading replies (`sv_user.c`) are put together in a buffer of
+      a packet's size (`SV_REPLY_SIZE`). A configstrings or baselines
+      chunk counts what already waits in `netchan.message` as filled, as
+      stock does, when nothing is queued and it is at most a quarter
+      packet (the chunk then goes in the same packet); more waiting is
+      not counted, and the whole chunk follows in the next reliable
+      packet (one round trip later) instead of coming out too small.
+      Stock skipped a configstring outright when the waiting bytes left
+      no room for it: about 1300 bytes with the default
+      `sv_optimize_mp_loadtime` 7 (`OPTIMIZE_MSGUTIL`: a chunk may fill
+      the packet to `MAX_MSGLEN - 64`), 700 (`MAX_MSGLEN / 2`) without
+      it; and a download chunk (1028 bytes) overflowed with more than
+      about 356 waiting.
     - Chunks were not made smaller (the other fix considered: leave
       headroom in `SV_Configstrings_f`): that only narrows the window
       (several joins, long names), the backlog closes it.
     - Tests: `tests/net/test-relay.sh loading` (plain UDP, the server's
-      own behaviour; q2probe got `--load` and `--stall`, a client that
-      loads the level over a minimal netchan and can hold its answers
-      as a slow link does, and `--name`/`--skin`/`--renames`): A gets
-      the first reply and stalls; B joins; A asks for the configstrings
-      without acknowledging the packet B's join sent it, so the server
-      writes the long chunk behind it; C, D and E join with long names
-      and skins; A must enter the game. `tests/web/lobby.js
-      loading-join`: a page hosts; the moment its status says the room
-      is ready (its own player still loading, nothing announced), four
+      own behaviour, `developer 1`; q2probe got `--load` and `--stall`,
+      a client that loads the level over a minimal netchan and can hold
+      its answers as a slow link does, and `--name`/`--skin`/
+      `--renames`): A gets the first reply and stalls; B joins, and A
+      sees a reliable packet arrive (B's configstring) without reading
+      it; A asks for the configstrings without acknowledging that
+      packet, and the server logs the request (the long chunk now waits
+      behind it); C, D and E join with long names and skins; the server
+      must log A's backlog and A must enter the game. Each step waits
+      for its signal, no fixed sleeps. `tests/web/lobby.js
+      loading-join`: a page hosts with the test hook `q2Test.holdLoad`
+      on (test pages only: the game's requests for configstrings wait,
+      `Sys_WebHoldRequest` in web.c, called from
+      `CL_ForwardToServer_f`); the moment its status says the room is
+      ready (its own player still loading, nothing announced), four
       q2probe joiners connect with the code from the status, one
-      changing its skin 200 times; the host's own player must connect
-      and enter once and stay in.
+      changing its skin 300 times; once all four are connected (the
+      host's first request still held) the hold ends. With
+      `developer 1` the host must log its own backlog, and its player
+      must connect and enter once and stay in.
   - **Engine changes, relay rooms only (native and browser).**
     - **Nothing from a pak goes to a relay player:** `SV_BeginDownload_f`
       refuses any file that came from a pak (`file_from_pak`, set by
@@ -1402,11 +1432,14 @@ sequential is safer.
       answering N s ago" after 3 s; the game itself ends after
       `cl_timeout` (120 s), unchanged.
   - Failure proofs (throwaway edits, restored after; the sources rebuilt):
-    - the server without the reliable backlog (60a28e1's `src/server`):
-      `test-relay.sh loading` fails 3 checks (the server logs "LoaderA
-      overflowed", A never gets in); `lobby.js loading-join` fails "the
-      host's own player connected and entered once" in 3 of 3 runs (the
-      host's player connected 3 times: dropped twice while loading);
+    - the server without the reliable backlog (60a28e1's `src/server`,
+      the test hook kept): `test-relay.sh loading` fails 4 checks (A gets
+      `svc_disconnect`, the server logs "LoaderA overflowed", no backlog);
+      `lobby.js loading-join` fails 2 or 3 checks in 3 of 3 runs (no
+      backlog, the host's player connected twice: dropped while loading;
+      once a joiner overflowed too). Before the hook the browser test
+      could miss the window (the host loaded before the joiners were in:
+      2 of 4 runs in review);
     - the panel shown when the room is ready, not once it is announced:
       `page-host-link` fails "nothing on the page gave the code out before
       the host's own player was in the game";

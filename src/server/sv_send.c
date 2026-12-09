@@ -119,6 +119,12 @@ SV_ClientReliableWrite(client_t *cl, const sizebuf_t *msg)
 		return; /* it has left: nothing more is worth queueing */
 	}
 
+	if (!cl->backlog_len)
+	{
+		Com_DPrintf("Reliable backlog for %s: %i bytes wait to be sent, %i more queued\n",
+				cl->name, rel->cursize, msg->cursize);
+	}
+
 	need = cl->backlog_len + 2 + msg->cursize;
 
 	if (need > SV_BACKLOG_MAX)
@@ -147,23 +153,31 @@ SV_ClientReliableWrite(client_t *cl, const sizebuf_t *msg)
 	cl->backlog_len = need;
 }
 
-/* moves what fits of the backlog into netchan.message (before a transmit) */
+/*
+ * Moves what fits of the backlog into netchan.message (before a
+ * transmit). A client in the game gets at most about half a packet of
+ * it at a time (one bigger message alone), so that its frame still
+ * fits in the packet beside it.
+ */
 static void
 SV_ClientBacklogFlush(client_t *cl)
 {
 	sizebuf_t *rel = &cl->netchan.message;
-	int pos = 0, len;
+	int pos = 0, len, limit;
 
 	if (!cl->backlog_len || rel->overflowed)
 	{
 		return;
 	}
 
+	limit = (cl->state == cs_spawned) ? (MAX_MSGLEN / 2) : rel->maxsize;
+
 	while (pos < cl->backlog_len)
 	{
 		len = cl->backlog[pos] | (cl->backlog[pos + 1] << 8);
 
-		if (rel->cursize + len > rel->maxsize)
+		if ((rel->cursize + len > rel->maxsize) ||
+			((rel->cursize > 0) && (rel->cursize + len > limit)))
 		{
 			break;
 		}
@@ -186,7 +200,7 @@ SV_ClientBacklogFlush(client_t *cl)
 static void
 SV_ReliablePrint(client_t *cl, int level, const char *string)
 {
-	byte buf[MAX_MSGLEN];
+	byte buf[SV_REPLY_SIZE];
 	sizebuf_t msg;
 
 	SZ_Init(&msg, buf, sizeof(buf));

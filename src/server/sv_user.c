@@ -33,16 +33,48 @@
 
 /* What is sent to the client asking (serverdata, configstrings,
    baselines, downloads) is put together in a reply buffer of
-   netchan.message's size, then sent whole by SV_ClientReliableWrite:
-   behind anything queued for the client (sv_send.c), and never
-   overflowing what is already in its netchan.message. */
-#define REPLY_SIZE (MAX_MSGLEN - 16)
+   netchan.message's size (SV_REPLY_SIZE), then sent whole by
+   SV_SendReply: behind anything queued for the client (sv_send.c), and
+   never overflowing what is already in its netchan.message.
+
+   With share, a chunk of configstrings or baselines is sized as stock
+   Quake II sizes it in netchan.message: the few bytes already waiting
+   there (nothing queued behind them) count as filled, so that the
+   chunk goes with them in the same packet. More than a quarter packet
+   waiting is not counted (the chunk would come out too small): the
+   whole chunk then goes in the next reliable packet. Returns the bytes
+   counted, for SV_SendReply. */
+static int
+SV_BeginReply(sizebuf_t *msg, byte *buf, qboolean share)
+{
+	int fill = 0;
+
+	SZ_Init(msg, buf, SV_REPLY_SIZE);
+	msg->allowoverflow = true;
+
+	if (share && !sv_client->backlog_len &&
+		(sv_client->netchan.message.cursize <= MAX_MSGLEN / 4))
+	{
+		fill = sv_client->netchan.message.cursize;
+	}
+
+	msg->cursize = fill;
+	return fill;
+}
 
 static void
-SV_BeginReply(sizebuf_t *msg, byte *buf)
+SV_SendReply(const sizebuf_t *msg, int fill)
 {
-	SZ_Init(msg, buf, REPLY_SIZE);
-	msg->allowoverflow = true;
+	sizebuf_t reply = *msg;
+
+	if (!msg->overflowed)
+	{
+		reply.data += fill;
+		reply.cursize -= fill;
+		reply.maxsize -= fill;
+	}
+
+	SV_ClientReliableWrite(sv_client, &reply);
 }
 
 edict_t *sv_player;
@@ -70,7 +102,7 @@ SV_New_f(void)
 {
 	static char *gamedir;
 	int playernum;
-	byte buf[REPLY_SIZE];
+	byte buf[SV_REPLY_SIZE];
 	sizebuf_t msg;
 
 	Com_DPrintf("New() from %s\n", sv_client->name);
@@ -93,7 +125,7 @@ SV_New_f(void)
 	gamedir = (char *)Cvar_VariableString("gamedir");
 
 	/* send the serverdata */
-	SV_BeginReply(&msg, buf);
+	SV_BeginReply(&msg, buf, false);
 	MSG_WriteByte(&msg, svc_serverdata);
 	MSG_WriteLong(&msg, PROTOCOL_VERSION);
 	MSG_WriteLong(&msg, svs.spawncount);
@@ -127,7 +159,7 @@ SV_New_f(void)
 				va("cmd configstrings %i 0\n", svs.spawncount));
 	}
 
-	SV_ClientReliableWrite(sv_client, &msg);
+	SV_SendReply(&msg, 0);
 }
 
 static qboolean
@@ -240,9 +272,9 @@ static void
 SV_Configstrings_f(void)
 {
 	const char *cs;
-	byte buf[REPLY_SIZE];
+	byte buf[SV_REPLY_SIZE];
 	sizebuf_t reply, *msg = &reply;
-	int i, start;
+	int i, start, fill;
 	int opt;
 
 	start = (Cmd_Argc() > 2) ? (int)strtol(Cmd_Argv(2), (char **)NULL, 10) : 0;
@@ -269,7 +301,7 @@ SV_Configstrings_f(void)
 		start = 0;
 	}
 
-	SV_BeginReply(msg, buf);
+	fill = SV_BeginReply(msg, buf, true);
 	opt = SV_Optimizations();
 	i = start;
 
@@ -340,15 +372,16 @@ SV_Configstrings_f(void)
 			va("cmd configstrings %i %i\n", svs.spawncount, i));
 	}
 
-	SV_ClientReliableWrite(sv_client, msg);
+	SV_SendReply(msg, fill);
 }
 
 static void
 SV_Baselines_f(void)
 {
 	int start = (Cmd_Argc() > 2) ? (int)strtol(Cmd_Argv(2), (char **)NULL, 10) : 0;
-	byte buf[REPLY_SIZE];
+	byte buf[SV_REPLY_SIZE];
 	sizebuf_t msg;
+	int fill;
 
 	Com_DPrintf("Baselines(%i) from %s\n", start, sv_client->name);
 
@@ -367,9 +400,9 @@ SV_Baselines_f(void)
 		return;
 	}
 
-	SV_BeginReply(&msg, buf);
+	fill = SV_BeginReply(&msg, buf, true);
 	SV_AddBaselines(&msg, start, false);
-	SV_ClientReliableWrite(sv_client, &msg);
+	SV_SendReply(&msg, fill);
 }
 
 static void
@@ -399,7 +432,7 @@ SV_NextDownload_f(void)
 	int r;
 	int percent;
 	int size;
-	byte buf[REPLY_SIZE];
+	byte buf[SV_REPLY_SIZE];
 	sizebuf_t msg;
 
 	if (!sv_client->download)
@@ -414,7 +447,7 @@ SV_NextDownload_f(void)
 		r = 1024;
 	}
 
-	SV_BeginReply(&msg, buf);
+	SV_BeginReply(&msg, buf, false);
 	MSG_WriteByte(&msg, svc_download);
 	MSG_WriteShort(&msg, r);
 
@@ -430,7 +463,7 @@ SV_NextDownload_f(void)
 	MSG_WriteByte(&msg, percent);
 	SZ_Write(&msg,
 			sv_client->download + sv_client->downloadcount - r, r);
-	SV_ClientReliableWrite(sv_client, &msg);
+	SV_SendReply(&msg, 0);
 
 	if (sv_client->downloadcount != sv_client->downloadsize)
 	{
@@ -445,14 +478,14 @@ SV_NextDownload_f(void)
 static void
 SV_RefuseDownload(void)
 {
-	byte buf[REPLY_SIZE];
+	byte buf[SV_REPLY_SIZE];
 	sizebuf_t msg;
 
-	SV_BeginReply(&msg, buf);
+	SV_BeginReply(&msg, buf, false);
 	MSG_WriteByte(&msg, svc_download);
 	MSG_WriteShort(&msg, -1);
 	MSG_WriteByte(&msg, 0);
-	SV_ClientReliableWrite(sv_client, &msg);
+	SV_SendReply(&msg, 0);
 }
 
 static void

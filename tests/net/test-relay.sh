@@ -56,8 +56,9 @@
 #              join with long names and skins (their configstrings go to A
 #              too). Stock Quake II overflowed A's reliable buffer and
 #              dropped it ("overflowed"); the server queues what does not
-#              fit (its reliable backlog), so A gets everything in order and
-#              enters the game
+#              fit (its reliable backlog: with developer 1 it logs it), so
+#              A gets everything in order and enters the game. Each step
+#              waits for its signal (the probe's and the server's lines)
 #   client     the native client (release/quake2, SDL 2 or 3, under xvfb-run)
 #              joins the room with "connect room:CODE" and enters the game;
 #              then a second client is refused by a code that is no room and
@@ -314,7 +315,9 @@ rejoin_case() {
 loading_case() {
 	t_note "loading: players joining while another is still loading do not get it dropped"
 	local sd a ao j pids=() t0 long
-	t_q2ded loading-srv +set maxclients 8 +set deathmatch 1 +set rcon_password x +map demo1
+	# developer 1: the server logs each request (Configstrings(N) from)
+	# and the start of a client's reliable backlog
+	t_q2ded loading-srv +set developer 1 +set maxclients 8 +set deathmatch 1 +set rcon_password x +map demo1
 	sd="$srv_dir"
 	# wait for the server to answer (a probe asks every second)
 	t_probe loading-up --timeout 20 udp:127.0.0.1:27910
@@ -329,11 +332,14 @@ loading_case() {
 	t_probe_bg loading-b --timeout 15 --connect --name JoinerBravoLong --skin "female/athena-with-a-long-skin-name-x" --hold 30000 udp:127.0.0.1:27910
 	pids+=("$probe_pid")
 	t_wait_for "$probe_out" '^probe: client_connect$' 10
-	sleep 1
-	# A asks for the configstrings, acknowledging only the first reply
+	t_check "loading: B's configstring reached A in a reliable packet A leaves unread" \
+		t_wait_for "$ao" '^probe: load: a reliable packet waits$' 10
+	# A asks for the configstrings, acknowledging only the first reply:
+	# the server writes the chunk behind the unacknowledged packet
 	kill -USR1 "$a"
 	t_wait_for "$ao" '^probe: load: asked, stalled$' 10
-	sleep 1
+	t_check "loading: the server took A's request (the chunk now waits in A's buffer)" \
+		t_wait_for "$sd/out.txt" '^Configstrings\(0\) from LoaderA$' 10
 	# C, D and E join meanwhile (long names and skins)
 	for j in Charlie Delta Echo; do
 		long="Joiner${j}Long"
@@ -341,14 +347,17 @@ loading_case() {
 		pids+=("$probe_pid")
 		t_wait_for "$probe_out" '^probe: client_connect$' 10
 	done
-	sleep 1
+	# their configstrings did not fit: queued for A (stock: A overflowed)
+	t_wait_for "$sd/out.txt" '^Reliable backlog for LoaderA: |^LoaderA overflowed' 10
+	t_check "loading: the server queued what did not fit for A (its reliable backlog)" \
+		has "$sd/out.txt" '^Reliable backlog for LoaderA: [0-9]+ bytes wait to be sent, [0-9]+ more queued$'
 	kill -USR1 "$a"
 	t_wait_pid "$a" 30
 	t_check "loading: A entered the game (status $t_status, $((SECONDS - t0)) s)" \
 		bash -c '[ "$1" = 0 ] && grep -qa "^probe: load: in the game" "$2"' _ "$t_status" "$ao"
 	t_check "loading: the server says A entered the game" has "$sd/out.txt" '^LoaderA entered the game'
 	t_check "loading: the server dropped nobody for an overflow" \
-		bash -c '! grep -qaiE "overflow" "$1"' _ "$sd/out.txt"
+		bash -c '! grep -qaE "overflowed|Outgoing message overflow" "$1"' _ "$sd/out.txt"
 	t_check "loading: the four joiners connected" \
 		test "$(grep -acE '^Joiner[A-Za-z]* connected' "$sd/out.txt")" = 4
 	grep -aE '^probe: load:' "$ao" | sed 's/^/       /'

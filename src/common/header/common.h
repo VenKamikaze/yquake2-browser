@@ -921,6 +921,8 @@ void Sys_WebNetPrint(int level, const char *text); /* a message the server print
                                             to us (NULL: a new server message) */
 void Sys_WebNetDisconnected(void);       /* the server disconnected us */
 qboolean Sys_WebMapMissing(const char *map); /* the host's map is not here (said why) */
+qboolean Sys_WebHoldRequest(const char *request); /* a test hook: true if the
+                                            client's request ("cmd" ARGS) waits */
 qboolean Sys_WebConnectRefused(const char *text); /* an OOB print while connecting:
                                             true if it refuses the connect */
 qboolean Sys_WebGameDataMissing(const char *gamedir); /* the server's game needs

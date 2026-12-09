@@ -47,6 +47,11 @@
 
 
 #define SV_OUTPUTBUF_LENGTH (MAX_MSGLEN - 16)
+
+/* the most reliable data one packet takes (netchan.message's size):
+   what is sent to a client reliably is put together in a buffer this
+   big, then handed to SV_ClientReliableWrite (sv_send.c) */
+#define SV_REPLY_SIZE (MAX_MSGLEN - 16)
 #define EDICT_NUM(n) ((edict_t *)((byte *)ge->edicts + ge->edict_size * (n)))
 #define CL_EDICT(cl) EDICT_NUM(1 + ((cl) - svs.clients))
 #define CLNUM_EDICT(i) EDICT_NUM(i + 1)

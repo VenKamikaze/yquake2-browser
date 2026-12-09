@@ -72,6 +72,14 @@ CL_ForwardToServer_f(void)
 		return;
 	}
 
+#ifdef __EMSCRIPTEN__
+	/* a test hook of the page (q2Test.holdLoad): the request waits */
+	if ((Cmd_Argc() > 1) && Sys_WebHoldRequest(Cmd_Args()))
+	{
+		return;
+	}
+#endif
+
 	/* don't forward the first argument */
 	if (Cmd_Argc() > 1)
 	{

@@ -56,7 +56,10 @@
  *   --stall                  (with --load) a client slow to answer: on the
  *                            first "cmd configstrings" acknowledge it, print
  *                            "probe: load: stalled", then read nothing and
- *                            send nothing until SIGUSR1; then ask for the
+ *                            send nothing until SIGUSR1 (over UDP it prints
+ *                            "probe: load: a reliable packet waits" when the
+ *                            server sends it reliable data meanwhile, and
+ *                            drops the empty keepalives); then ask for the
  *                            configstrings without reading what came in
  *                            meanwhile (so without acknowledging it), print
  *                            "probe: load: asked, stalled", and wait for
@@ -253,6 +256,16 @@ Probe_Sleep(int ms)
 	nanosleep(&ts, NULL);
 }
 
+/* a connectionless packet: it starts with the 32-bit -1 */
+static qboolean
+Probe_IsOOB(const byte *buf)
+{
+	int marker;
+
+	memcpy(&marker, buf, sizeof(marker));
+	return marker == -1;
+}
+
 static void
 Probe_Send(const void *data, int len)
 {
@@ -341,7 +354,7 @@ Probe_Ask(const char *text, int len, const char *want, char *reply, int replycap
 		{
 			buf[n] = 0;
 
-			if ((n > 4) && (*(int *)buf == -1) && !strncmp((char *)buf + 4, want, strlen(want)))
+			if ((n > 4) && (Probe_IsOOB(buf)) && !strncmp((char *)buf + 4, want, strlen(want)))
 			{
 				if (!strcmp(want, "client_connect") && (drop_connect > 0))
 				{
@@ -452,7 +465,7 @@ Probe_FakeHost(const char *relay, const char *text)
 
 			buf[msg.cursize] = 0;
 
-			if ((msg.cursize > 4) && (*(int *)buf == -1))
+			if ((msg.cursize > 4) && (Probe_IsOOB(buf)))
 			{
 				const char *c = (const char *)buf + 4;
 
@@ -527,7 +540,7 @@ Probe_Download(const char *download, int qport, int *seq)
 
 		while (!done && ((n = Probe_Receive(buf, sizeof(buf))) > 0))
 		{
-			if ((*(int *)buf == -1) || (n < 11) || (buf[8] != svc_download))
+			if ((Probe_IsOOB(buf)) || (n < 11) || (buf[8] != svc_download))
 			{
 				continue;
 			}
@@ -637,9 +650,10 @@ PM_Short(probe_msg_t *m)
 static int
 PM_Long(probe_msg_t *m)
 {
-	int lo = PM_Short(m) & 0xffff;
+	unsigned lo = (unsigned)PM_Short(m) & 0xffff;
+	unsigned hi = (unsigned)PM_Short(m) & 0xffff;
 
-	return lo | (PM_Short(m) << 16);
+	return (int)(lo | (hi << 16));
 }
 
 static const char *
@@ -700,8 +714,34 @@ PM_SkipEntity(probe_msg_t *m)
 	}
 }
 
+/* While stalled (plain UDP): says once when a reliable packet waits
+   unread ("probe: load: a reliable packet waits"), without reading it;
+   packets before it without reliable data (the server's keepalives to a
+   loading client carry nothing) are taken off the socket unprocessed. */
+static void
+Probe_PeekReliable(void)
+{
+	static qboolean said;
+	byte buf[16];
+	int n;
+
+	while (use_udp && !said &&
+		((n = (int)recvfrom(udp_socket, buf, sizeof(buf), MSG_PEEK | MSG_DONTWAIT, NULL, NULL)) > 0))
+	{
+		if ((n >= 8) && !Probe_IsOOB(buf) && (buf[3] & 0x80))
+		{
+			printf("probe: load: a reliable packet waits\n");
+			said = true;
+			break;
+		}
+
+		recvfrom(udp_socket, buf, sizeof(buf), MSG_DONTWAIT, NULL, NULL);
+	}
+}
+
 /* --stall: reads and sends nothing until the nth SIGUSR1 (false if none
-   comes in --timeout s) */
+   comes in --timeout s); the first stall says when a reliable packet
+   waits */
 static qboolean
 Probe_StallWait(int nth)
 {
@@ -709,6 +749,11 @@ Probe_StallWait(int nth)
 
 	while (stall_signals < nth)
 	{
+		if (nth == 1)
+		{
+			Probe_PeekReliable();
+		}
+
 		if (Sys_Milliseconds() - start > timeout_ms)
 		{
 			printf("probe: load: FAIL no SIGUSR1 to end the stall in %d s\n", timeout_ms / 1000);
@@ -744,7 +789,7 @@ Probe_Load(int qport, qboolean stall)
 			probe_msg_t m = {buf, n, 0, false};
 			unsigned seq;
 
-			if ((n < 8) || (*(int *)buf == -1))
+			if ((n < 8) || (Probe_IsOOB(buf)))
 			{
 				continue;
 			}
@@ -1316,7 +1361,7 @@ main(int argc, char **argv)
 
 				buf[n] = 0;
 
-				if ((n < 10) || (*(int *)buf != -1) || strncmp((char *)buf + 4, "print\n", 6))
+				if ((n < 10) || (!Probe_IsOOB(buf)) || strncmp((char *)buf + 4, "print\n", 6))
 				{
 					continue;
 				}

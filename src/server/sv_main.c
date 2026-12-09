@@ -65,17 +65,30 @@ void SV_ConnectionlessPacket(void);
 void
 SV_DropClient(client_t *drop)
 {
-	/* what was still queued for it no longer matters; the disconnect
-	   does, so it gets room (a backlog keeps netchan.message full) */
-	SV_ClientBacklogFree(drop);
+	byte buf[8];
+	sizebuf_t msg;
 
-	if (drop->netchan.message.cursize >= drop->netchan.message.maxsize)
+	/* already being dropped for an overflow: start afresh, so that the
+	   disconnect gets in (and no nameless "overflowed" follows) */
+	if (drop->netchan.message.overflowed)
 	{
+		SV_ClientBacklogFree(drop);
 		SZ_Clear(&drop->netchan.message);
 	}
 
-	/* add the disconnect */
-	MSG_WriteByte(&drop->netchan.message, svc_disconnect);
+	/* add the disconnect, behind what is still queued for the client (a
+	   kick's reason, say): the zombie is sent what fits until its slot
+	   is freed (SV_SendPrepClientMessages, SV_CheckTimeouts) */
+	SZ_Init(&msg, buf, sizeof(buf));
+	MSG_WriteByte(&msg, svc_disconnect);
+	SV_ClientReliableWrite(drop, &msg);
+
+	if (drop->netchan.message.overflowed)
+	{
+		/* the backlog was full: only the disconnect then */
+		SZ_Clear(&drop->netchan.message);
+		SZ_Write(&drop->netchan.message, msg.data, msg.cursize);
+	}
 
 	if (drop->state == cs_spawned)
 	{
@@ -92,7 +105,6 @@ SV_DropClient(client_t *drop)
 
 	drop->state = cs_zombie; /* become free in a few seconds */
 	drop->name[0] = 0;
-	SV_ClientBacklogFree(drop); /* what the game sent it while it left */
 }
 
 /*
@@ -304,6 +316,7 @@ SV_CheckTimeouts(void)
 			(cl->lastmessage < zombiepoint))
 		{
 			cl->state = cs_free; /* can now be reused */
+			SV_ClientBacklogFree(cl);
 			continue;
 		}
 
@@ -314,6 +327,7 @@ SV_CheckTimeouts(void)
 			SV_BroadcastPrintf(PRINT_HIGH, "%s left: the room closed\n", cl->name);
 			SV_DropClient(cl);
 			cl->state = cs_free; /* don't bother with zombie state */
+			SV_ClientBacklogFree(cl);
 			continue;
 		}
 
@@ -323,6 +337,7 @@ SV_CheckTimeouts(void)
 			SV_BroadcastPrintf(PRINT_HIGH, "%s timed out\n", cl->name);
 			SV_DropClient(cl);
 			cl->state = cs_free; /* don't bother with zombie state */
+			SV_ClientBacklogFree(cl);
 		}
 	}
 }

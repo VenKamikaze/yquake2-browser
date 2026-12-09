@@ -304,6 +304,30 @@ EM_JS(int, web_doc_hidden, (void), {
 	return (typeof document !== 'undefined' && document.hidden) ? 1 : 0;
 });
 
+/* A test hook (q2Test.holdLoad, test pages only): while
+   Module.q2HoldLoad is set, the client's requests for configstrings
+   ("cmd configstrings ...", as the server stuffs them) wait
+   (Sys_WebHoldRequest, CL_ForwardToServer_f), as on a slow link: the tests make players
+   join while the host's own client is still loading. */
+EM_JS(int, web_hold_load, (void), {
+	return Module.q2HoldLoad ? 1 : 0;
+});
+
+static char web_held[256];      /* the request waiting, "" none */
+
+qboolean
+Sys_WebHoldRequest(const char *request)
+{
+	if (strncmp(request, "configstrings ", 14) || !web_hold_load())
+	{
+		return false;
+	}
+
+	Com_sprintf(web_held, sizeof(web_held), "cmd %s", request);
+	Com_Printf("Test hook: \"%s\" waits (q2Test.holdLoad)\n", web_held);
+	return true;
+}
+
 /* A failure proof of the tests (page.js nogate=1): hidden passes
    without a network game too. */
 EM_JS(int, web_no_gate, (void), {
@@ -754,6 +778,19 @@ Sys_WebBeginFrame(void)
 		Cbuf_AddText(cmd);
 		Cbuf_AddText("\n");
 		free(cmd);
+	}
+
+	/* the test hook's request goes once the hold ends (if still loading) */
+	if (web_held[0] && !web_hold_load())
+	{
+		if (cls.state == ca_connected)
+		{
+			Com_Printf("Test hook: \"%s\" goes\n", web_held);
+			Cbuf_AddText(web_held);
+			Cbuf_AddText("\n");
+		}
+
+		web_held[0] = '\0';
 	}
 }
 

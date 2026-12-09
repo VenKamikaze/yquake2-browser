@@ -731,13 +731,16 @@ async function hiddenClick(sc) {
 // for). The page gives the code out only once the host is in the game (C6); this test does not wait: it takes the
 // code from the page's status (window.q2Net.status.host.room) the moment the room is ready, and native joiners
 // (q2probe) connect at once, with long names and skins, one of them changing its skin over and over as a player trying
-// skins does: each change is a configstring the server sends reliably to every client, the loading host's too. Stock
-// Quake II overflowed the host client's reliable buffer (the long chunk plus these) and dropped the host's own player;
-// the server now queues what does not fit (its reliable backlog, src/server/sv_send.c).
+// skins does: each change is a configstring the server sends reliably to every client, the loading host's too. So
+// that the joiners are surely in before the host has loaded, the host's client holds its first request for
+// configstrings until they are (the test hook q2Test.holdLoad, src/backends/emscripten/web.c). Stock Quake II then
+// overflowed the host client's reliable buffer (a long chunk plus these) and dropped the host's own player; the
+// server now queues what does not fit (its reliable backlog, src/server/sv_send.c), which it says with developer 1.
 async function loadingJoin() {
   const relay = await relayFor();
   let host = null;
   const probes = [];
+  const joiners = ['Renamer', 'JoinerOneLongNm', 'JoinerTwoLongNm', 'JoinerSixLongNm'];
   const probe = (args) => {
     const c = N.track(require('child_process').spawn(N.PROBE, ['--relay', relay.udp, '--timeout', '20'].concat(args), { stdio: ['ignore', 'pipe', 'pipe'], detached: true }));
     c.text = '';
@@ -748,17 +751,18 @@ async function loadingJoin() {
   };
   try {
     host = await openPage('Alice', '');
-    // the moment the room is ready, from the page itself (a poll from here would be too late): the joiners start
+    // the moment the room is ready, from the page itself: the joiners start
     let ready = null;
     await host.page.exposeFunction('__roomReady', (r) => {
       if (ready) { return; }
       ready = r;
-      probe(['--connect', '--name', 'Renamer', '--skin', 'male/a-long-skin-name-012345-', '--renames', '200', '--hold', '1000', 'room:' + r.code]);
-      for (const n of ['JoinerOneLongNm', 'JoinerTwoLongNm', 'JoinerSixLongNm']) {
+      probe(['--connect', '--name', joiners[0], '--skin', 'male/a-long-skin-name-012345-', '--renames', '300', '--hold', '1000', 'room:' + r.code]);
+      for (const n of joiners.slice(1)) {
         probe(['--connect', '--name', n, '--skin', 'female/another-long-skin-name-0123456789', '--hold', '8000', 'room:' + r.code]);
       }
     });
     await host.ev(() => {
+      window.q2Test.holdLoad = true;
       const t = setInterval(() => {
         const st = window.q2Net && window.q2Net.status, s = window.q2Test && window.q2Test.stats;
         if (st && st.host && st.host.state === 'ready') {
@@ -772,25 +776,34 @@ async function loadingJoin() {
     const r = await waitFor(async () => ready, 45000);
     check(!!r && /^[A-Z2-9]{6}$/.test(r.code), `the room is ready (${r && r.code})`);
     if (!r) { return; }
-    check(r.cl !== CA_ACTIVE && !r.announced, `the host's own player was still loading when the joiners started (client state ${r.cl}, nothing announced)`);
+    check(r.cl !== CA_ACTIVE && !r.announced, `the host's own player was not in the game when the joiners started (client state ${r.cl}, nothing announced)`);
+    // the host's client holds its request for configstrings until the four are connected
+    const held = await host.waitOut(/^Test hook: "cmd configstrings -?\d+ 0" waits/m, 30000);
+    const allIn = await waitFor(async () => { const o = await host.out(); return joiners.every((n) => new RegExp(`^${n} connected$`, 'm').test(o)); }, 20000);
+    const s0 = await host.stats();
+    check(!!held && !!allIn && s0 && s0.clState !== CA_ACTIVE && !/^Alice entered the game$/m.test(await host.out()),
+      `the host's client held its first request for configstrings while the four joiners connected (client state ${s0 && s0.clState})`);
+    // developer 1 (the server then says when it starts a client's backlog; set once the room is ready, which vnet
+    // would otherwise say as a debug line)
+    await host.cmd('set developer 1');
+    check((await cvar(host, 'developer')) === '1', 'developer 1 on the host');
+    await host.ev(() => { window.q2Test.holdLoad = false; });
     const active = await waitActive(host, 45000);
     check(!!active, 'the host\'s own player got into the game');
     await waitFor(async () => probes.every((c) => c.exitCode !== null || /^probe: (held|\d+ userinfo changes sent)/m.test(c.text)), 20000);
-    const out = (await host.out()).split('\n');
-    const entered = out.findIndex((l) => /^Alice entered the game$/.test(l));
-    const joined = out.findIndex((l) => /^Renamer connected$/.test(l));
-    check(joined >= 0 && entered >= 0 && joined < entered, `a joiner connected before the host's own player entered the game (lines ${joined}, ${entered})`);
     check(probes.every((c) => /^probe: client_connect$/m.test(c.text)), 'the four joiners got client_connect', probes.map((c) => c.text.slice(-200)).join(' | '));
-    check(/^probe: 200 userinfo changes sent$/m.test(probes[0].text), 'the renamer sent its 200 skin changes', probes[0].text.slice(-300));
+    check(/^probe: 300 userinfo changes sent$/m.test(probes[0].text), 'the renamer sent its 300 skin changes', probes[0].text.slice(-300));
     await sleep(3000);
     const after = await host.out();
     const st = await host.net();
     const s = await host.stats();
+    check(/^Reliable backlog for Alice: \d+ bytes wait to be sent, \d+ more queued$/m.test(after), 'the server queued what did not fit for the loading host (its reliable backlog)',
+      after.split('\n').filter((l) => /Configstrings|Baselines|backlog|Test hook|entered/.test(l)).join(' | ').slice(0, 1500));
     check((after.match(/^Alice connected$/mg) || []).length === 1 && (after.match(/^Alice entered the game$/mg) || []).length === 1,
       `the host's own player connected and entered once: never dropped and back (${(after.match(/^Alice connected$/mg) || []).length}, ${(after.match(/^Alice entered the game$/mg) || []).length})`);
     check(s && s.clState === CA_ACTIVE && st && st.status && !st.status.ended && st.status.announced === r.code,
       `the host is still in the game, its game never ended, and the page gave the code out (${st && st.status && st.status.announced})`);
-    check(!/overflow/i.test(after), 'nothing overflowed', (after.match(/.*overflow.*/ig) || []).join('; '));
+    check(!/overflowed|Outgoing message overflow/.test(after), 'nobody overflowed', (after.match(/.*overflow.*/ig) || []).join('; '));
     await checkNoFaults([host]);
   } finally {
     for (const c of probes) { await N.stopChild(c); }
@@ -954,7 +967,7 @@ const SCENARIOS = {
   'failures': { desc: 'every failure in plain words on the page and in the game; no pak content is sent', run: failures },
   'rejoin': { desc: 'Leave, then connect again at once (console, page) in a full game for 2: back in its old place', run: rejoin },
   'no-map': { desc: 'the host\'s map is in its pak and not here: the page names it, the start screen is back', run: noMap },
-  'loading-join': { desc: 'players join while the host\'s own client still loads (code from the status early): the host stays in', run: loadingJoin },
+  'loading-join': { desc: 'players join while the host\'s own client still loads (held by a test hook): the host stays in', run: loadingJoin },
   'hidden-stop': { desc: 'hidden passes stop when a hidden join fails and when a request is 30 s old', run: hiddenStop },
   'relay-rule-host': { desc: 'on a non-loopback host name, ?test=1&relay= in the link sets no relay', run: relayRuleHost },
   'no-relay': { desc: 'no relay: no buttons, ?host and ?join start nothing, a link cannot choose a relay', run: noRelay },
