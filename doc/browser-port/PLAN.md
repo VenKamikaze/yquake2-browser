@@ -1,6 +1,7 @@
 # Browser port and vnet networking: work plan
 
-Status: C1 implemented (see its implementation notes); C2 onwards is plan.
+Status: C1 implemented (see its implementation notes); C2 onwards is plan,
+revision 2 (9 Dec 2026, after the user's answers; see section 0).
 This file is the hand-off for the chunks below; each chunk is meant to be
 finished, reviewed and fixed in one session.
 
@@ -9,214 +10,184 @@ Repos and pins:
 | What | Where / pin |
 |---|---|
 | Yamagi Quake II fork | this repo, branch `ccr-7140e1e3-nzobhp` |
-| vnet | `https://github.com/VenKamikaze/vnet.git`, tag `v0.5.0` (commit `8572c74`; identical sources to the local checkout's HEAD). No changes to vnet are needed (see D9) |
+| vnet | git submodule `ext/vnet` of `https://github.com/VenKamikaze/vnet.git` at tag `v0.5.0` (commit `8572c74`). No changes to vnet are needed (D9) |
+| Addon game code | `https://github.com/yquake2/ctf.git` `8093d67ecbb55e77c7d40128ca0d074fa7bff2e1`, `.../xatrix.git` `b9cf539176db61240eeac0abaf28ed5a7a4363c3`, `.../rogue.git` `9e7b3160ed27befd5c47872f8e151e5743d0a6ba` (their `master` on 9 Dec 2026, after the latest tags `CTF_1_13`, `XATRIX_2_17`, `ROGUE_2_16`; this engine is upstream `master` too). Fetched by script, pinned by commit (D12) |
 | Emscripten | 6.0.13 (the same pin and emsdk revision as vnet's `scripts/setup-emsdk.sh`) |
 | SDL3 (Emscripten port) | git tag `release-3.4.2`, fed to emcc through `EMCC_LOCAL_PORTS` |
-| CMake | >= 3.31 (this repo's `cmake_minimum_required`); the system has 3.28, PyPI has 3.31.10 |
-| Demo data | `https://deponie.yamagi.org/quake2/idstuff/q2-314-demo-x86.exe`, MD5 `4d1cd4618e80a38db59304132ea0856c`; contains `baseq2/pak0.pak` (MD5 `27d77240466ec4f3253256832b54db8a`, 48 MB), `players/`, maps `demo1..3`, `demos/q2demo1.dm2`, `license.txt` |
+| CMake | >= 3.31 for the browser build (this repo's `cmake_minimum_required`); the system has 3.28, PyPI has 3.31.10 |
+| Demo data | `https://deponie.yamagi.org/quake2/idstuff/q2-314-demo-x86.exe`, 39 015 499 bytes, MD5 `4d1cd4618e80a38db59304132ea0856c`; a self-extracting ZIP (277 entries, readable as a plain ZIP) holding `Install/Data/baseq2/pak0.pak` (MD5 `27d77240466ec4f3253256832b54db8a`, 48 MB), `Install/Data/baseq2/players/` (62 entries), `license.txt`; pak0 has maps `demo1..3` and `demos/q2demo1.dm2` |
+| Retail data (never served, only uploaded) | MD5s from `doc/020_installation.md`: `baseq2/pak0.pak` `1ec55a724dc3109fd50dde71ab581d70`, `pak1.pak` `42663ea709b7cd3eb9b634b36cfecb1a`, `pak2.pak` `c8217cc5557b672a87fc210c2347d98d`, `ctf/pak0.pak` `1f6bd3d4c08f7ed8c037b12fcffd2eb5`, `rogue/pak0.pak` `5e2ecbe9287152a1e6e0d77b3f47dcb2`, `xatrix/pak0.pak` `f5e7b04f7d6b9530c59c5e1daa873b51` |
+| Reference port | Doom Legacy browser port, `VenKamikaze/doomlegacy-browser`, branch `claudeai` (a read-only clone is provided to implementers). Cited below as `DL:<path>` |
+
+---
+
+## 0. Revision 2: what changed and why
+
+The user answered the open questions of revision 1 (9 Dec 2026):
+
+1. **Relay:** the user runs an unadvertised vnet relay reachable only from
+   their own domain and configures it. No relay URL is hardcoded anywhere;
+   it comes from deploy-time configuration (`web/config.js`), exactly as
+   `DL:web/config.js` does (D7, D15).
+2. **Data:** the deployed page serves the demo by default and also accepts
+   registered (retail) data uploaded by the player (D5, D14).
+3. **Addons:** ctf, xatrix (The Reckoning) and rogue (Ground Zero) are built
+   as their own `game.wasm` modules, fetched from their upstream repos at
+   pinned commits (D12, chunk C8). Spike: all three build unmodified and pass
+   `check-game-abi.sh` (section 5).
+4. **The native GNU Makefile build gets vnet** and is the *primary* native
+   build: native and browser players together is the point (D1, C3, C4).
+5. **Hosting from a browser tab matters more than `q2ded` hosting.** "Simple
+   Quake II multiplayer from a browser" is the main goal. The main loop is
+   shaped for hidden-tab hosting from C2 on, and hidden/slow-tab hosting is
+   part of the first browser-netplay chunk (C5), not an afterthought (D10).
+
+Also: the plan now mirrors the reference port's conventions (top-level
+`web/` and `scripts/`, `tests/web`, `tests/net`, `config.js` rules, data
+cache, lobby, hidden-tab design, deployment guide) and may reuse its code
+(D11). The landing and upload pages get a distinctive Quake II–themed
+design (D13).
+
+Chunk changes against revision 1: old C3 (UX and persistence) becomes C7 and
+gains the data pipeline and the visual design; old C4/C5 become C3/C4 with
+the Makefile as the primary native build; old C6+C7 (browser networking,
+hidden tabs) become C5 (netplay core with hidden-tab hosting) and C6 (host
+and join lobby); new C8 (addons); old C8 becomes C9 (deployment and docs).
 
 ---
 
 ## 1. Architecture
 
 ```
- browser tab                                         native
+ browser tab                                         native (Makefile build)
  ┌──────────────────────────────────────────┐        ┌──────────────────────────┐
- │ quake2.html / quake2.js  (loader, UI)     │        │ q2ded / quake2           │
- │ quake2.wasm  MAIN_MODULE                  │        │  unix/network.c          │
- │   engine (client + server + common)       │        │   ├ loopback             │
- │   GLES3 renderer, linked statically       │        │   ├ UDP sockets (as now) │
- │   SDL3 port (video, input, audio)         │        │   └ vnet driver ─┐       │
- │   vnet (RELAY_AUTO: WebTransport → WS)    │        │     RELAY_UDP    │       │
- │   net_vnet.c + net_frag.c (driver, shim)  │        └──────────────────┼───────┘
- │ <gamedir>/game.wasm  SIDE_MODULE, dlopen  │                           │ UDP 7777
- │ MEMFS: /q2/<gamedir>/*.pak (fetched or    │   WS 8080 / WT 443  ┌──────┴──────┐
- │   uploaded); IDBFS: ~/.yq2 (cfg, saves)   │ ───────────────────▶│ vnet relay  │
- └──────────────────────────────────────────┘                      │ (Go, rooms) │
-                                                                   └─────────────┘
+ │ web/: index.html, page.js, config.js,     │        │ quake2 / q2ded           │
+ │   data.js, gamedata.js, mods.js, lobby.js │        │  unix|windows/network.c  │
+ │ quake2.wasm  MAIN_MODULE                  │        │   ├ loopback             │
+ │   engine (client + server + common)       │        │   ├ UDP sockets (as now) │
+ │   GLES3 renderer, linked statically       │        │   └ vnet driver ─┐       │
+ │   SDL3 port (video, input, audio)         │        │     RELAY_UDP    │       │
+ │   vnet (RELAY_AUTO: WebTransport → WS)    │        └──────────────────┼───────┘
+ │   net_vnet.c + net_frag.c (driver, shim)  │                           │ UDP
+ │ <gamedir>/game.wasm  SIDE_MODULE, dlopen  │   wss:// (+ WT)     ┌──────┴──────┐
+ │   baseq2, ctf, xatrix, rogue, user mods   │ ───────────────────▶│ vnet relay  │
+ │ MEMFS /q2/<gamedir> ← IndexedDB data cache│   (-origins: the    │ (Go, rooms) │
+ │ IDBFS ~/.yq2 (config, saves)              │    user's domain)   └─────────────┘
+ └──────────────────────────────────────────┘
 ```
 
-- **One wasm for the engine.** Client, server, common code, the GLES3 renderer
-  (WebGL2), SDL3 and vnet are one `MAIN_MODULE`. The renderer's `dlopen` is
-  replaced by a direct `GetRefAPI` call under `__EMSCRIPTEN__`.
-- **Game logic stays a loadable module.** `game.wasm` is an Emscripten
-  `SIDE_MODULE`, loaded with `dlopen` from `<gamedir>/game.wasm` exactly like
-  `game.so` today, so a mod is a drop-in `game.wasm` plus paks; no engine
-  rebuild.
-- **Networking.** Single player keeps the in-process loopback. Everything that
-  leaves the process goes either through the existing UDP sockets (native only)
-  or through the new vnet driver (browser always; native when a relay is
-  configured). The driver adds a 1-byte header to every relay datagram and
-  splits packets above 1099 bytes into two fragments, because Quake II sends up
-  to `MAX_MSGLEN` = 1400 and vnet carries at most 1100.
-- **Rooms instead of IP addresses.** Hosting a multiplayer game
-  (`maxclients > 1`) through vnet creates a relay room; the host is
-  `10.0.0.1`, its server socket port 27910. Others join with
-  `connect room:K7M2QX`. Browsers and native processes (including `q2ded`
-  over relay-UDP) share rooms.
-- **Main loop.** `Qcommon_Mainloop`'s `while (1)` becomes
-  `emscripten_set_main_loop` (requestAnimationFrame) calling
-  `Qcommon_Frame(elapsed)`. `setjmp(abortframe)` is re-armed per frame, so
-  `Com_Error(ERR_DROP)` keeps working.
+- **One wasm for the engine** (client, server, common, GLES3 renderer, SDL3,
+  vnet) as `MAIN_MODULE=2`; **game logic as side modules** (`game.wasm` per
+  game directory, loaded with `dlopen` like `game.so`).
+- **A browser tab is a full listen server.** Hosting from the page or the
+  game's menu runs the server in the tab and creates a relay room; the tab
+  keeps serving while hidden (D10).
+- **Networking:** loopback for single player; OS UDP sockets natively as
+  today; the vnet driver (with the fragmentation shim, D8) for rooms, in the
+  browser always and natively when a relay is configured.
+- **Rooms instead of addresses:** the host is `10.0.0.1:27910` in its room;
+  others join by code (page, invite link, menu or `connect room:CODE`).
+- **Page around the game** (`web/`): configuration, data download/upload and
+  cache, lobby (host/join, room panel, invite link), plain-words failures,
+  following `DL:web/`.
 
 ---
 
 ## 2. Key decisions
 
-**D1. Build system: CMake (via `emcmake`) for the Emscripten build, the
-vnet-enabled native build and the tests.**
-- `emcmake` supplies the toolchain; per-target flags (MAIN_MODULE vs
-  SIDE_MODULE, `-fPIC`, link options, shell file) are natural target
-  properties, whereas the GNU Makefile would need a new `YQ2_OSTYPE` branch
-  threaded through its per-OS logic plus manual per-target flag handling.
-- vnet ships a CMake target `vnet::vnet` that already does the Emscripten
-  link (`websocket.js`) and the POSIX feature macros; `FetchContent` with
-  `GIT_REPOSITORY` + `GIT_TAG v0.5.0` pins it and works through networks that
-  block archive downloads. Local development can point at a checkout with
-  `-DFETCHCONTENT_SOURCE_DIR_VNET=/path/to/vnet`.
-- `ctest` gives the native unit and integration tests a home.
-- Caveats: upstream labels `CMakeLists.txt` "unmaintained", but its source
-  lists currently match the Makefile file for file (checked: 175 files, the
-  only difference is glad naming). It requires CMake 3.31; the setup script
-  installs 3.31 from PyPI into a venv when the system one is older (do not
-  lower `cmake_minimum_required`).
-- The GNU Makefile is left untouched for now (no browser target, no vnet).
-  Whether it should also get native vnet support is open question Q4.
+**D1. Build systems: GNU Makefile is the primary native build and gets vnet;
+CMake (via `emcmake`) builds the browser version.** (Revised.)
+- Native: upstream recommends the Makefile, and native players are half of
+  the goal, so vnet goes into the Makefile (`WITH_VNET ?= yes`): all of
+  `ext/vnet/src/*.c` compiled with vnet's own flags (`-std=c11
+  -D_POSIX_C_SOURCE=200809L -Iext/vnet/include -Iext/vnet/src`) on vnet's
+  files only, per vnet's "Vendoring without CMake" and as `DL:src/Makefile`
+  (lines around 1409 and 1586) does; `net_vnet.c`/`net_frag.c` in the client
+  and server object lists; `ws2_32` is already linked on Windows. With
+  `WITH_VNET=yes` and no `ext/vnet` checked out, the build stops with a hint
+  (`git submodule update --init`), like `DL:scripts/build-native.sh`'s
+  `NOVNET=1` rule.
+- CMake keeps the browser build of C1 and also gets vnet
+  (`add_subdirectory(ext/vnet)`, PIC) so its native configure stays in step;
+  it is no longer the vnet-enabled native build of record.
+- `scripts/build-native.sh` wraps the Makefile; `scripts/build-wasm.sh` wraps
+  `emcmake cmake` (C2 renames C1's `stuff/emscripten/build.sh`).
 
-**D2. Toolchain bootstrap is a script in the repo, not `/tmp` state.**
-`stuff/emscripten/setup.sh` (idempotent; honours `EMSDK_DIR`, `DEPS_DIR`):
-git-clones emsdk at the pinned revision and installs 6.0.13; `git clone
---depth 1 --branch release-3.4.2` of SDL into `$DEPS_DIR/SDL3`; ensures a
-CMake >= 3.31 (pip venv in `$DEPS_DIR/cmake-venv` if needed); prints/writes an
-env file exporting `EMCC_LOCAL_PORTS=sdl3=$DEPS_DIR/SDL3`. Default
-`DEPS_DIR=<repo>/build-deps` (already git-ignored by `/build*/`).
-In the development environment, point `EMSDK_DIR` at the already-installed
-SDK to reuse it and its port cache (the coordinator supplies the path).
+**D2. Repository layout mirrors the reference.** (Revised.) Top-level
+`web/` (the page sources; copied into the build output by
+`scripts/build-wasm.sh`), `scripts/` (setup, build, serve, fetch, relay),
+`tests/web/` (Playwright), `tests/net/` (shell end-to-end, `lib.sh`),
+`tests/tools/` (static server, helpers), `ext/vnet` (submodule). Docs stay in
+`doc/browser-port/` with the reference's file names: `README.md` (status and
+settled decisions), `building.md`, `deploy.md`, `data-hosting.md`,
+`playing-online.md`, `code-facts.md`, `bugs.md`. C1's `stuff/emscripten/*`
+moves in C2 (`setup.sh` splits into `scripts/setup.sh` for native packages
+and `scripts/setup-emsdk.sh` for emsdk/SDL3/CMake; `fetch-demo-data.sh` →
+`scripts/fetch-test-data.sh`; `game-abi.txt` and `check-game-abi.sh` →
+`scripts/`; `test/gameload.*` → `tests/web/`). Toolchain bootstrap stays a
+script, never `/tmp` state; in the development environment `EMSDK_DIR`
+points at the already-installed SDK (the coordinator supplies the path).
 
 **D3. Game module = SIDE_MODULE, engine = `MAIN_MODULE=2` with an explicit
-"game ABI" export list.** *Spike done, see section 5.*
-- The game is already built with `-fvisibility=hidden`; as a side module it
-  exports only `GetGameAPI`, so its 101 symbols that collide with the engine
-  stay private (verified).
-- `MAIN_MODULE=2` exports only what is listed. The list lives in
-  `stuff/emscripten/game-abi.txt` (one `_symbol` per line, passed as
-  `-sEXPORTED_FUNCTIONS=@file`): the C library functions a Quake II game
-  module may import (baseq2 needs 33, including compiler-generated
-  `siprintf`/`fiprintf`, `stat`, `__errno_location`). Seed it with the baseq2
-  imports plus the rest of `<string.h>`, `<stdio.h>`, `<stdlib.h>`,
-  `<math.h>`, `<ctype.h>`, `<time.h>` that are plausible for mods. A build
-  step checks that `game.wasm`'s imports are a subset of the list and fails
-  otherwise. A mod needing something else gets a clear `dlopen` error naming
-  the symbol; the list grows on demand. (`MAIN_MODULE=1` would export all of
-  libc and SDL; chunk C1 records its size cost for comparison only.)
-- All modules use `-sSUPPORT_LONGJMP=wasm -fwasm-exceptions` (both this and
-  the JS-based mode passed the spike; wasm mode avoids `invoke_*` overhead).
-  Mods must be built with the same flags (documented in C8).
-- Every object is `-fPIC` (`CMAKE_POSITION_INDEPENDENT_CODE ON`, including
-  vnet); emcc builds a PIC variant of the SDL3 port automatically (verified).
-- Name: `game.wasm`. Note that Emscripten's preload plugin precompiles only
-  `*.so`; `game.wasm` is compiled synchronously at `dlopen`, which Chromium
-  accepted for the 450 KB baseq2 module on the main thread. (If a large mod
-  ever hits a browser limit on synchronous compilation, the loader can
-  precompile it, or name it `game.so` so the preload plugin does.)
-- Known behaviour: Emscripten never really unloads a module, so a game that is
-  "unloaded" and loaded again keeps its globals (same as upstream's
-  `USE_SANITIZER` builds with `RTLD_NODELETE`). Acceptable; document.
-- Fallback if the side module ever proves unworkable: static link with a
-  generated prefix-rename header for the 101 colliding game symbols.
+"game ABI" export list.** As built in C1 (see its notes: `game-abi.txt`, 168
+symbols; `check-game-abi.sh`; no setjmp in game modules; dlopen does not fail
+on missing imports, so a pre-check in `Sys_GetGameAPI` is a C2 follow-up).
+Known behaviour: Emscripten never unloads a module, so a game loaded again
+keeps its globals (as upstream's `USE_SANITIZER` builds); document it.
 
-**D4. Renderer: GLES3 only, linked statically into the main module.**
-WebGL2 is the only GL in browsers; GL1, GL3, GLES1 and soft are not built for
-Emscripten. Static linking needs the duplicate definitions resolved
-(client ∩ GLES3 ≈ 150 globals): do NOT compile `common/shared/shared.c`,
-`common/md4.c` and the unix `hunk.c` a second time for the renderer; guard
-`refresh/files/common.c`'s `Sys_Error`/`Com_Printf`/`Com_DPrintf`/`Com_Error`
-and `gl3_main.c`'s `vid_fullscreen`/`vid_gamma` definitions with a
-`YQ2_STATIC_RENDERER` define (the client's own definitions are used; the
-renderer still gets `ri.*` pointers via `GetRefAPI`); resolve the duplicate
-`stb_image` (client `cl_image.c` and renderer `files/stb.c` both define the
-implementation: either reuse one or prefix one with `#define stbi_` renames).
-No `--allow-multiple-definition`. `VID_LoadRenderer` calls `GetRefAPI`
-directly under `__EMSCRIPTEN__` and ignores `vid_renderer`.
+**D4. Renderer: GLES3 only, linked statically** (as built in C1).
 
-**D5. Browser runtime model.**
-- Data: `-datadir /q2`; `/q2/baseq2/` is MEMFS, filled before `main` by the
-  loader (fetch from URLs in a deploy-time manifest, or files the user
-  uploads, cached in IndexedDB so they are not re-uploaded). `game.wasm` is
-  served next to the page and written to `/q2/baseq2/game.wasm` the same way.
-- Persistent user data: `$HOME` is `/home/web_user`; mount IDBFS on
-  `$HOME/.yq2` before `main` (`syncfs(true)` behind a run dependency), and
-  sync out after config writes, save games, on `visibilitychange`→hidden,
-  `pagehide` and quit (there is no clean shutdown in a browser). XDG off.
-- Disabled under Emscripten: cURL, OpenAL (SDL audio is used), stdin console,
-  signal handlers, the "running as root" check (Emscripten's `getuid()`
-  returns 0, verified, so `unix/main.c` would exit immediately), master
-  server heartbeats/queries, LAN broadcast.
-- Memory: `ALLOW_MEMORY_GROWTH`, a moderate `INITIAL_MEMORY` (64 MB), and an
-  explicit `STACK_SIZE` (Emscripten's default is 64 KB; Quake II has large
-  stack buffers; start at 8 MB). Hunk: a malloc-based `Hunk_*` under
-  `__EMSCRIPTEN__` (partial `munmap` is unsupported); hunk sizes derive from
-  file sizes, so allocating `maxsize` and shrinking with `realloc` only when
-  it returns the same pointer is fine.
-- Main loop: rAF via `emscripten_set_main_loop`; `busywait`/`Sys_Nanosleep`
-  skipped; `Sys_Quit`/`Sys_Error` stop the loop, flush IDBFS and show an
-  overlay instead of `exit()`.
+**D5. Browser runtime model.** (Revised for data.)
+- Main loop: `emscripten_set_main_loop` (rAF) calling one C function
+  `Sys_WebFrame()` that computes elapsed time and calls `Qcommon_Frame`. The
+  same function is what a hidden-tab pass calls (D10), so C2 builds it that
+  way from the start: no ASYNCIFY (Quake II has no blocking loops besides the
+  main loop; this differs from `DL`, which yields inside its loops).
+- Data: `-datadir /q2`; `/q2/<gamedir>/` is MEMFS, filled before `main` by
+  the page from its data cache (D14). `game.wasm` files are served next to
+  the page and written to `/q2/<gamedir>/game.wasm`.
+- Persistent user data: IDBFS on `$HOME/.yq2`, loaded before `main`, synced
+  after config and save writes, on `visibilitychange`→hidden, `pagehide` and
+  quit, with `DL:web/page.js`'s sync queue (`syncNow`/`syncIfChanged`).
+- Disabled under Emscripten: cURL, OpenAL, stdin console, signal handlers,
+  the root check (`getuid()` is 0 under Emscripten), master server
+  heartbeats/queries, LAN broadcast.
+- Memory/stack/hunk as built in C1.
 
-**D6. vnet driver lives in Quake's backend, behind the existing `NET_*` API.**
-- New files: `src/backends/generic/net_frag.c` (+ header): pure fragmentation
-  and reassembly, no vnet or engine dependency; `src/backends/generic/net_vnet.c`
-  (+ header): owns the vnet context, sockets, rooms, cvars.
-- Hooks in `src/backends/unix/network.c` (and mirrored in
-  `src/backends/windows/network.c`): `NET_GetPacket`, `NET_SendPacket`,
-  `NET_Config`, `NET_StringToAdr`, `NET_AdrToString`, `NET_CompareAdr`,
-  `NET_CompareBaseAdr`, `NET_Sleep`, `NET_Shutdown` delegate to the driver
-  for vnet addresses. Under `__EMSCRIPTEN__` `NET_OpenIP` opens no OS sockets
-  (Emscripten's socket emulation would otherwise turn them into WebSockets).
-- **New address type `NA_VNET`** appended to `netadrtype_t` (engine-internal;
-  the game API never sees `netadr_t`). `ip[0..3]` holds 10.0.0.N, `port` the
-  port (network order as everywhere else). This routes replies unambiguously
-  (a real LAN 10.0.0.x is `NA_IP`) and lets a native server serve internet
-  UDP players and a relay room at the same time. `NET_AdrToString` prints it
-  as `10.0.0.N:port` so the userinfo `ip` key and the game's IP filters keep
-  their format.
-- Only `connect room:CODE` (case-insensitive, 6 symbols) produces an
-  `NA_VNET` destination: `NET_StringToAdr` ensures a joining context for that
-  room exists and returns `10.0.0.1:<port>` (`room:CODE:port` optional;
-  default 27910). This works before the room is entered.
+**D6. vnet driver behind the existing `NET_*` API** (unchanged):
+`src/backends/generic/net_frag.c` (pure shim) and `net_vnet.c` (context,
+sockets, rooms, cvars); hooks in `unix/network.c` and `windows/network.c`;
+new address type `NA_VNET` (engine-internal) so replies route unambiguously
+and a native server can serve UDP players and a room at once. No OS sockets
+under Emscripten. `DL:src/i_vnet.c`/`i_vnet.h` is the model for the
+status API the page and menus read (state, room code, own address, member
+cap, last error).
 
-**D7. Room lifecycle.**
-- Host: `NET_Config(true)` while a server is active (`Com_ServerState()`) and
-  `maxclients > 1`, and a relay is configured → create a context with
-  `room = NULL`, open the server socket on `port` (27910) and the client socket
-  on 0. On READY print `Room code: K7M2QX` (console and stdout, a stable,
-  greppable line), set read-only cvar `net_room`, and in the browser call a
-  JS hook so the page can show a share link `?room=K7M2QX`. A second
-  `NET_Config(true)` (map change) keeps the room. `NET_Config(false)` destroys
-  the context (leaves the room). If `maxclients` exceeds the room's
-  `max_members`, warn.
-- Join: as in D6; `CL_CheckForResend` retries every 3 s, which covers the
-  asynchronous connect. Sends while CONNECTING (`VNET_ENOTCONN`) are drops.
-- Failure: show `vnet_strerror`. For a joining context whose state is FAILED
-  with `ENOROOM`/`EROOMFULL`/`ELIMIT`, `NET_StringToAdr` returns false once,
-  so the client prints "Bad server address" and stops retrying; transient
-  failures (`ETIMEDOUT`, `ECONNREFUSED`, `ECLOSED`) recreate the context at
-  most every 5 s. A host whose room fails (relay restart, 30 min idle close)
-  recreates a room after 5 s and announces the new code.
-- Polling: `vnet_poll` once per frame from a `NET_Frame`/first
-  `NET_GetPacket` of the frame, in every state including menus; drain each
-  socket to `VNET_EAGAIN`. `NET_Sleep` in `q2ded` uses `vnet_wait` when vnet
-  is the only transport; in mixed mode cap the `select` timeout to 1 ms and
-  poll vnet after it.
-- Cvars: `net_relay` (browser: `ws(s)://host/vnet`; native: optional URL),
-  `net_relay_udp` (native `host:port`; empty = vnet off natively),
-  `net_relay_wt` and `net_relay_certhash` (dev WebTransport), `net_room`
-  (read-only). Browser defaults come from the page (URL query or deploy
-  config) via `+set`. A host name in `net_relay_udp` is resolved once when the
-  context is created (blocking, like Quake's own `NET_StringToAdr`).
-- No LAN broadcast in rooms: the LAN server list is replaced, in the browser,
-  by a "room code" field in the Join Server menu (issues `connect room:CODE`).
+**D7. Room lifecycle and addresses.** (Revised: no relay default.)
+- Host: `NET_Config(true)` with a server active and `maxclients > 1` and a
+  relay configured → create a room (host `10.0.0.1`, server socket `port`
+  27910). On READY: console/stdout line `Room code: K7M2QX`, read-only cvar
+  `net_room`, and in the browser a page callback (`Module.q2NetRoom`, after
+  `DL:web/page.js` `Module.dlNetRoom`). A map change keeps the room;
+  `NET_Config(false)` leaves it. Warn if `maxclients` exceeds the room's
+  `max_members`.
+- Join: `connect room:CODE` (case-insensitive; the browser build and the page
+  also accept a bare 6-symbol code, since a browser has no DNS anyway). Sends
+  while CONNECTING are drops; `CL_CheckForResend` retries every 3 s.
+- Failure: permanent ones (`ENOROOM`, `EROOMFULL`, `ELIMIT`) end the connect
+  with a plain message; transient ones retry at most every 5 s; a host whose
+  room fails announces it and creates a new room after 5 s.
+- Polling: once per frame in every state; drain to `VNET_EAGAIN`; `q2ded`'s
+  `NET_Sleep` uses `vnet_wait` when vnet is the only transport.
+- **Relay configuration:** cvars `net_relay` (WebSocket URL; the browser's
+  relay), `net_relay_udp` (native `host:port`), `net_relay_wt`,
+  `net_relay_certhash` (development WebTransport), all **empty by default in
+  the code**. The page sets them only from `config.js` (D15). Natively the
+  player sets `net_relay_udp` (command line, `config.cfg`, or a menu field).
+  With no relay, nothing about rooms is offered and `connect room:...` says
+  "no relay is configured".
 
-**D8. Fragmentation shim wire format (every vnet datagram).**
+**D8. Fragmentation shim wire format** (unchanged):
 ```
 byte 0 = (version << 4) | kind          version = 1
   kind 0  whole packet: bytes 1.. = the Quake packet (<= 1099 bytes)
@@ -225,33 +196,94 @@ byte 0 = (version << 4) | kind          version = 1
                         bytes 4.. = slice (<= 1096 bytes)
 anything else: dropped and counted
 ```
-Packets up to 1099 bytes go whole (1 byte overhead); 1100..1400 bytes go as
-two fragments of near-equal size; > 2 × 1096 is rejected at send (cannot
-happen, `MAX_MSGLEN` is 1400). Reassembly: a small fixed table per socket
-(e.g. 16 slots) keyed by (source address, packet id), duplicate fragments
-ignored, incomplete entries expire after 1 s or are evicted oldest-first;
-the reassembled packet is copied into `net_message` (bounds-checked against
-its `maxsize`). A lost fragment loses the packet, which Quake's netchan
-already tolerates. All vnet-mode peers speak this format, which is why
-vnet's plain UDP backend is not used to talk to stock servers (D6 keeps the
-OS sockets for that).
+Reassembly table per socket keyed by (source, id), 1 s expiry, duplicates
+ignored, bounds-checked copy into `net_message`.
 
-**D9. No vnet changes.** Fragmentation above vnet is exactly what vnet's
-`doco/relay-protocol.md` ("Future extensions") prescribes; RELAY_AUTO, the
-wake hook and `vnet_wait` cover the rest. Defaults (8 members per room, 600
-packets/s per member) fit: a server sends ~10-40 packets/s per client (x2
-when fragmented), a client ~60/s.
+**D9. No vnet changes** (unchanged). Room defaults (8 members, 600 packets/s
+per member) fit Quake II.
 
-**D10. Hidden tabs.** rAF stops in a hidden tab, so a browser *listen server*
-would freeze its room. Under `__EMSCRIPTEN__`: vnet's `wake` callback sets a
-flag and posts a `MessageChannel` message (not throttled like timers) that
-runs one `Qcommon_Frame` when the page is hidden; a 1 Hz timer keeps vnet's
-own timers alive; optionally a dedicated Worker ticker (worker timers are not
-subject to the main thread's intensive throttling) keeps the server stepping
-at its frame rate when no packets arrive. Rendering may be skipped while
-hidden. A hidden *client* simply keeps its session (the relay keeps WS/WT
-sessions alive) and catches up on return.
+**D10. Hidden and slow tabs: designed in from C2, delivered in C5.** (Revised;
+follows `DL:doco/browser/04b-hidden-slow-tabs.md` and `code-facts.md` §6/§13.)
+- `vnet_config.wake` posts a message through a `MessageChannel` (not
+  throttled; calls nothing of vnet); while the page is hidden *and a network
+  game is running*, that message runs one `Sys_WebFrame()` pass (coalesced; a
+  pass at most every few ms). A ~1 Hz timer (and a 250 ms one while hidden)
+  keeps vnet's own deadlines and the server's clock moving when nothing
+  arrives.
+- A hidden pass runs `Qcommon_Frame` without drawing (skip
+  `SCR_UpdateScreen`/renderer frame; keep sound mixing cheap or off) and
+  sends at once. Check, as `DL` did, that nothing the client sends depends on
+  a drawn frame.
+- A hidden **host** keeps its room playing: joiners' datagrams wake it (a
+  client sends every frame, so a room with players gives tens of wakes a
+  second). Clamp the elapsed time handed to `Qcommon_Frame` after a long gap
+  so the server does not burst catch-up frames.
+- A hidden **single-player** game pauses as now (no network game, no hidden
+  passes).
+- Frozen tabs: a short freeze recovers; a long one ends with Quake's own
+  timeouts and a plain message on the page.
 
+**D11. Reuse of the reference port.** Doom Legacy is GPL-2.0-or-later (its
+`LICENSE`, and `SPDX-License-Identifier: GPL-2.0-or-later` on every
+`web/*.js` and script); Yamagi Quake II's sources are "version 2 of the
+License, or (at your option) any later version". So code from `DL:web/` and
+`DL:scripts/` may be copied and adapted: keep the SPDX header and a line
+"Adapted from doomlegacy-browser web/<file>" (several of its files already
+credit jfsw-browser, the user's own work). Its `setup-emsdk.sh` is MIT (from
+vnet). Reuse conventions and code; do not copy Doom-specific behaviour
+(IWAD checks, PWAD transfer from the host, OPL music, ASYNCIFY yields).
+
+**D12. Addon game modules.** `scripts/fetch-addons.sh` clones ctf, xatrix and
+rogue at the pinned commits (git, never archives) into `$DEPS_DIR/addons/`;
+the browser build compiles each into `release/<addon>/game.wasm` with the
+same side-module flags as baseq2 and runs `check-game-abi.sh` on each; the
+native build of an addon uses that addon's own Makefile (`scripts/build-native.sh
+--addons`). Not submodules, to keep the engine tree as upstream's; vnet is a
+submodule because the primary native build needs it in every clone.
+
+**D13. Visual design requirement.** The landing (start) page, the data
+upload page and the lobby/room panel must look noticeably more polished
+than `DL:web/page.css`: a distinctive Quake II–themed design (industrial
+sci-fi: dark gunmetal and rust/amber palette, hard edges, HUD-like panels,
+strong typography, tasteful motion), responsive and accessible (keyboard,
+contrast, reduced motion). Behaviour and structure follow `DL:web/`; only the
+look differs. Use no id Software or Quake trademarks' artwork, logos or fonts
+in the repo (text naming the game is fine); imagery may be drawn at run time
+from the player's own paks if wanted.
+
+**D14. Game data.**
+- **Default:** the page downloads the demo archive
+  `q2-314-demo-x86.exe` **unmodified** from its own origin (the operator
+  copies it there; `config.js` names it with size and SHA-256), checks it,
+  reads it as a ZIP in the browser (`DecompressionStream('deflate-raw')`,
+  with `DL:web/pwads.js`'s `unzip`/`inflateRaw` as the model), and keeps
+  `baseq2/pak0.pak`, `baseq2/players/**` and `license.txt` in its IndexedDB
+  cache. Serving the unmodified archive keeps id's licence text with the data
+  and avoids repackaging. `config.js` may instead list plain files.
+- **Retail upload:** "Use your own Quake II files": a folder picker
+  (`webkitdirectory`, a Quake II install or its `baseq2` folder), plain files
+  (`.pak`, `.pkz`) or a `.zip`. Files are identified by name and checksum
+  against `web/gamedata.js` (the analogue of `DL:web/iwads.js`: demo and
+  retail paks with sizes and hashes, checked against
+  `scripts/fetch-test-data.sh` by a test like `DL:tests/web/iwad-table.js`).
+  Also `players/`, `video/` and `music/` (Ogg) when present. Stored in the
+  page's own IndexedDB database; `navigator.storage.persist()` asked for, as
+  `DL:web/data.js` `askPersistent` does. Nothing is ever uploaded to a server.
+- **Never transfer commercial data between players.** Quake II's own
+  download (`allow_download*`) may send loose files (custom maps, skins) but
+  must never send anything from a pak; C6 checks the engine's rule and
+  refuses pak content in browser builds if needed. A joiner missing the
+  host's game directory gets a plain message ("the host plays The Reckoning;
+  add its data first").
+
+**D15. Relay and test-mode rules in the page** (from `DL:web/config.js`):
+`config.js` has `relay: ''` (no online play) by default; the address bar can
+never choose a relay on a deployed page; `?test=1` hooks (`relay=`,
+`relay_wt=`, `relay_cert=`, `args=`, `files=`, `persist=0`, `nolock=1`,
+`audio=dummy`, ...) act only on a page served from this machine or with
+`testMode: true`, which a public site must keep false. The deploy guide
+covers running the relay with `-origins <the user's domain>` behind TLS and
+its UDP port for native players.
 ---
 
 ## 3. Chunks
@@ -259,11 +291,14 @@ sessions alive) and catches up on return.
 Implementer tier: **advanced** = needs design judgement across subsystems or
 hard-to-debug runtime behaviour; **standard** = well-specified, mostly
 mechanical. Every chunk ends with the reviewer running the listed acceptance
-commands. Paths below are relative to the repo root.
+commands. Paths are relative to the repo root; `DL:` paths are in the
+reference port (read-only).
 
-Order: C1 → C2 → C3; C4 → C5 → C6 → C7; C8 last. C4 and C5 are native-only
-and may run in parallel with C2/C3 if CMakeLists.txt edits are merged with
-care; C6 needs C2 and C5.
+Order: C1 (done) → C2 → C3 → C4 → C5 → C6 → C7 → C8 → C9. C3 is native-only
+and may run in parallel with C2 (they share no files once C2 has moved
+`stuff/emscripten`; merge `CMakeLists.txt` with care). C7's data work may
+start after C2 in parallel with C3–C5 if `web/page.js` edits are coordinated;
+sequential is safer.
 
 ### C1. Emscripten build foundation (toolchain scripts, CMake target, side-module ABI)
 
@@ -395,329 +430,408 @@ care; C6 needs C2 and C5.
     "shouldn't be run as root" check, as expected. The root-check skip
     under `__EMSCRIPTEN__` belongs to C2.
 
-### C2. Runtime bring-up: main loop, platform layer, data loading, single player
+- **Follow-ups from revision 2 (not C1 rework):** C2 moves `stuff/emscripten/*`
+  to `scripts/` and `tests/web/` (D2) and adds the `Sys_GetGameAPI` import
+  pre-check; C3 replaces nothing of C1's CMake but adds `ext/vnet`; C8 runs
+  `check-game-abi.sh` on the addons (they pass today, section 5).
 
-- **Goal:** the demo runs in Chromium: boots to the menu, plays the attract
-  demo, `map demo1` is playable (keyboard, mouse, sound may be rough), and
-  `timedemo` works.
-- **Files:** `src/common/frame.c` (`emscripten_set_main_loop`; elapsed time
-  from `Sys_Microseconds`), `src/backends/unix/main.c` (skip root/euid check,
-  stdin `fcntl`, signal handler under `__EMSCRIPTEN__`),
-  `src/backends/unix/system.c` (`Sys_Quit`, `Sys_Error`: cancel loop, show
-  overlay; `Sys_ConsoleInput` returns NULL; `Sys_GetBinaryDir`/home dir
-  sane under Emscripten), `src/backends/generic/misc.c`, `src/common/filesystem.c`
-  if needed, `src/server/sv_main.c` (no master heartbeats under Emscripten),
-  new `stuff/emscripten/shell.html` + `stuff/emscripten/loader.js` (minimal:
-  canvas, status text, fetch files listed in `files.json` into MEMFS with
-  progress, then start with `Module.arguments` from the URL query,
-  e.g. `?args=+map%20demo1`), `stuff/emscripten/test/` (Playwright tests and
-  a tiny static HTTP server script that serves `build-web/release` plus a
-  data directory).
-- **Acceptance (with demo data from `fetch-demo-data.sh`):**
-  1. `node stuff/emscripten/test/smoke.test.js` (Chromium headless, WebGL2
-     available there) passes, asserting from the captured console:
-     `GetGameAPI`/game load line printed for `baseq2/game.wasm`; no `Aborted`,
-     no page errors; `timedemo 1` + `demo q2demo1.dm2` prints the
-     "frames ... seconds ... fps" summary line (this also proves 1400-byte
-     demo messages play back); after `+map demo1` for ~5 s a canvas screenshot
-     is not uniform (non-black pixels > 10%).
-  2. `Com_Error(ERR_DROP)` recovery: `map doesnotexist` prints the error and
-     the loop keeps running (console still responds to a following command).
-  3. `quit` stops the main loop and shows the quit overlay; no exceptions.
-  4. Native `q2ded` build from C1 still builds and starts a map
-     (`+map demo1`) when run as a non-root user (see section 4).
-- **Tests:** Playwright smoke test; manual check by screenshot.
-- **Depends on:** C1. **Risk:** high (first real run: WebGL2 shader/feature
-  gaps in the GLES3 renderer, stack size, timing). **Tier:** advanced —
-  open-ended runtime debugging across renderer, SDL and the main loop.
+### C2. Runtime bring-up: main loop, platform layer, page skeleton, single player
 
-### C3. Browser UX and persistence
+- **Goal:** the demo plays in Chromium from a minimal page that already has
+  the reference's structure; the main loop is the hidden-tab-ready
+  `Sys_WebFrame()` (D5, D10).
+- **Consult:** `DL:web/index.html`, `DL:web/page.js` (overlay, click to
+  start, `primeAudio`, `fit`, IDBFS sync queue, test hooks and the
+  `?test=1` locality rule), `DL:web/config.js`, `DL:scripts/build-wasm.sh`,
+  `DL:scripts/serve-wasm.sh`, `DL:scripts/setup-emsdk.sh`,
+  `DL:scripts/fetch-test-data.sh`, `DL:tests/tools/serve.js`,
+  `DL:tests/tools/run-wasm.js`, `DL:tests/web/lib.js`,
+  `DL:tests/web/smoke`-style scenarios (`demo-page.js`, `exits.js`,
+  `persist.js`), `DL:doco/browser/02-emscripten-port.md`,
+  `DL:doco/browser/building.md` §6–7, §11.
+- **Files:** move C1's scripts/tests (D2) and update `.gitignore`;
+  `scripts/build-wasm.sh` (copies `web/*` into `build-web/release/`),
+  `scripts/serve-wasm.sh`, `scripts/fetch-test-data.sh` (demo exe → verified
+  `testdata/`), `scripts/run-headless.sh` (q2ded, non-root via `setpriv`);
+  `web/index.html`, `web/page.js`, `web/page.css` (plain for now; C7 does the
+  design), `web/config.js` (`data`, `relay: ''`, `testMode: false`);
+  `src/common/frame.c` (`Sys_WebFrame`, `emscripten_set_main_loop`, elapsed
+  clamp), `src/backends/unix/main.c` (skip root/euid check, stdin, signal
+  handler under `__EMSCRIPTEN__`), `src/backends/unix/system.c`
+  (`Sys_Quit`/`Sys_Error`: stop the loop, flush IDBFS, tell the page;
+  `Sys_ConsoleInput` NULL; `Sys_GetGameAPI` import pre-check naming missing
+  symbols), `src/server/sv_main.c` (no master heartbeats under Emscripten),
+  IDBFS mount for `$HOME/.yq2` (minimal; C7 completes persistence),
+  `tests/web/smoke.js`, `tests/web/gameload.js` (moved).
+- **Data in this chunk:** only the test path: `?test=1&files=...` fetches
+  files into MEMFS (as `DL` `files=`), served from `testdata/` by
+  `scripts/serve-wasm.sh`. The real data pipeline is C7.
+- **Acceptance (demo data from `scripts/fetch-test-data.sh`):**
+  1. `node tests/web/smoke.js` (headless Chromium) passes, asserting from the
+     console: `baseq2/game.wasm` loaded; no `Aborted`, no page errors;
+     `timedemo 1; demo q2demo1.dm2` prints the frames/seconds/fps summary
+     (1400-byte demo messages play back); after `map demo1` the canvas is not
+     uniform (> 10% non-black pixels).
+  2. `map doesnotexist` prints the error and the loop keeps running.
+  3. `quit` stops the loop and the page shows the end state; no exceptions.
+  4. A game module with a missing import (throwaway: `game-abi.txt` without
+     `strtok`, rebuild) makes `Sys_GetGameAPI` print the missing symbol's name
+     instead of a JS `TypeError`.
+  5. `Sys_WebFrame` is the only per-frame entry point (reviewer reads
+     `frame.c`); a `?test=1&fast=1`-style knob may drive it from a
+     `MessageChannel` instead of rAF (proves the hidden path's mechanism
+     early; C5 builds on it).
+  6. The moved scripts work from their new paths; `tests/web/gameload.js`
+     passes; native `scripts/build-native.sh` (Makefile, server/game only on
+     this host) and `scripts/run-headless.sh +map demo1` still work.
+- **Depends on:** C1. **Risk:** high (first real run: WebGL2 gaps in the
+  GLES3 renderer, stack, timing). **Tier:** advanced — open-ended runtime
+  debugging across renderer, SDL, main loop and page.
 
-- **Goal:** usable as a game page: configs and saves survive reloads, users
-  can supply their own data, input and audio behave.
-- **Files:** `stuff/emscripten/loader.js`, `shell.html`, a small C helper
-  `src/backends/emscripten/web.c` (or inside `system.c`) exposing
-  `Sys_SyncPersistent()` (no-op natively) called after
-  `CL_WriteConfiguration`/config writes and save-game writes; IDBFS mount in
-  `preRun`; `src/client/input/sdl3.c` only if needed.
-- **Scope:**
-  - IDBFS on `$HOME/.yq2`, loaded before `main`, debounced sync-out after
-    writes and on `visibilitychange`/`pagehide`/quit.
-  - Data sources, in order: cached uploads in IndexedDB; the deploy's
-    `files.json` URLs (demo pak, if the deployer hosts it, see Q2); a file
-    picker / drag-and-drop accepting `.pak`/`.pkz` files or a whole
-    `baseq2` folder (`webkitdirectory`), stored in IndexedDB. Clear message
-    when no `pak0.pak` is present instead of a Quake `Sys_Error`.
-  - Pointer lock on click (SDL relative mouse mode), Escape behaviour
-    (browser consumes the first Escape to release the lock: make the menu
-    reachable anyway, e.g. open the menu when the lock is lost while in game),
-    suppress browser defaults for game keys (Tab, F1-F12 except F11/F5 as
-    configured, Ctrl+key, Backspace, `'`), keep the canvas focused.
-  - Audio: resume the AudioContext on the first user gesture (check what the
-    SDL3 port already does; add a JS unlock otherwise).
-  - Canvas resize / fullscreen button; `vid_fullscreen` maps to the
-    Fullscreen API on a user gesture.
+### C3. vnet in both build systems, and the fragmentation shim
+
+- **Goal:** `ext/vnet` (v0.5.0) is a submodule built by the Makefile (primary
+  native) and by CMake (browser); `net_frag.c` is complete and proven by
+  native tests, including over vnet loopback with impairment.
+- **Consult:** vnet `doco/integration.md` ("Vendoring without CMake"),
+  `DL:src/Makefile` (vnet lines near 1409 and 1586), `DL:.gitmodules`,
+  `DL:scripts/build-native.sh` (`NOVNET=1`), `DL:scripts/build-relay.sh`,
+  `DL:doco/browser/01-vnet-transport.md` §1.
+- **Files:** `.gitmodules`, `ext/vnet` (submodule at `v0.5.0`), `Makefile`
+  (`WITH_VNET ?= yes`, vnet objects with their own flags, the new files in
+  the client and server object lists, a clear error if the submodule is
+  missing), `CMakeLists.txt` (`add_subdirectory(ext/vnet)`, PIC, link into
+  `quake2`/`q2ded`), `scripts/build-relay.sh`,
+  `src/backends/generic/net_frag.c`, `src/backends/generic/header/net_frag.h`,
+  `tests/net/test_net_frag.c`, `tests/net/test_frag_vnet_loopback.c`,
+  `scripts/test-native-unit.sh` (builds and runs them with the system
+  compiler; also registered with ctest).
+- **Shim API (suggested):** `NETF_Encode` → 1 or 2 wire datagrams;
+  `NETF_Decode(table, from, wire, len, out, outcap, now_ms)` → packet length,
+  0 (incomplete/duplicate) or a negative drop reason; counters.
 - **Acceptance:**
-  1. Playwright: set a cvar with `CVAR_ARCHIVE` (e.g. `seta yq2test 42` /
-     `writeconfig`), reload the page, the value is back.
-  2. Playwright: `save test1` in `demo1`, reload, `load test1` succeeds.
-  3. Playwright: with no hosted data, uploading `pak0.pak` through the file
-     input boots the game; after reload it boots without uploading again.
-  4. Playwright: synthetic `keydown` Tab/F1 does not move focus out of the
-     canvas or trigger browser actions (`defaultPrevented`).
-  5. Manual checklist in the PR notes: pointer lock, sound after first click,
-     fullscreen.
-- **Depends on:** C2. **Risk:** medium. **Tier:** standard — mostly page/JS
-  and well-defined hooks.
-
-### C4. vnet in the build, and the fragmentation shim with unit tests
-
-- **Goal:** vnet is part of every CMake build; `net_frag.c` is complete and
-  proven by native tests, including over vnet's loopback backend with
-  impairment.
-- **Files:** `CMakeLists.txt` (`FetchContent_Declare(vnet GIT_REPOSITORY
-  https://github.com/VenKamikaze/vnet.git GIT_TAG v0.5.0)`, option
-  `YQ2_VNET` default ON, link `vnet::vnet` into `quake2` and `q2ded`, option
-  `YQ2_BUILD_TESTS` with `enable_testing()`), `src/backends/generic/net_frag.c`,
-  `src/backends/generic/header/net_frag.h`, `tests/net/test_net_frag.c`,
-  `tests/net/test_frag_vnet_loopback.c`.
-- **Shim API (suggested):** `NETF_Encode(...)` producing 1 or 2 wire datagrams
-  for a packet; `NETF_Decode(table, from, wire, len, out, outcap, now_ms)`
-  returning a completed packet length, 0 for "incomplete/duplicate", or a
-  negative drop reason; per-table counters (fragments, reassembled, expired,
-  malformed, duplicates).
-- **Acceptance:**
-  1. `cmake -S . -B build-native -DYQ2_BUILD_CLIENT=OFF -DYQ2_BUILD_TESTS=ON
-     && cmake --build build-native && ctest --test-dir build-native
-     --output-on-failure` passes; `-DFETCHCONTENT_SOURCE_DIR_VNET=/home/user/vnet`
-     works too.
-  2. Unit tests cover: sizes 0, 1, 1099 (whole), 1100, 1400 (fragmented),
-     > 2192 rejected; header byte values; out-of-order fragments; duplicate
-     fragments and duplicate whole packets; interleaved ids from two sources
-     with the same id; expiry; table eviction; malformed/unknown version and
-     truncated headers dropped without reading out of bounds; id wrap at
-     65535; reassembly into a buffer smaller than the packet rejected.
+  1. `git clone --recurse-submodules` then `scripts/build-native.sh` builds
+     with vnet (log shows vnet objects with `-std=c11
+     -D_POSIX_C_SOURCE=200809L`); `WITH_VNET=no` builds without; a missing
+     submodule with `WITH_VNET=yes` stops with the hint.
+  2. `scripts/test-native-unit.sh` passes: sizes 0, 1, 1099 (whole), 1100,
+     1400 (2 fragments), > 2192 rejected; out-of-order, duplicate fragments
+     and packets; same id from two sources; expiry; eviction; malformed,
+     unknown-version and truncated headers dropped without out-of-bounds
+     reads; id wrap; too-small output buffer rejected. Also under
+     `-fsanitize=address,undefined`.
   3. Loopback test: 10 000 random-size packets (1..1400) between two vnet
      loopback contexts with `lat=30,jit=20,loss=5,dup=2,reorder=5,seed=N`;
-     every delivered packet is byte-identical to one sent (checksum), none
-     corrupted, delivery ratio within the expected bound for 2-fragment loss.
-  4. Builds clean with `-Wall` (no new warnings in the new files); test under
-     `-fsanitize=address,undefined` passes (a CMake preset or option).
-  5. The Emscripten build (C1's `build.sh`) still links with vnet included.
-- **Depends on:** C1 (CMake structure). **Risk:** low. **Tier:** standard —
-  a self-contained, fully specified module with tests.
+     every delivered packet byte-identical to one sent; delivery ratio within
+     the expected bound for two-fragment loss.
+  4. `scripts/build-wasm.sh` still builds with vnet linked (no behaviour
+     change yet); `scripts/build-relay.sh` builds the relay outside the
+     source tree.
+- **Depends on:** C1 (C2 for the scripts' new home). **Risk:** low.
+  **Tier:** standard — a self-contained, fully specified module plus build
+  lines.
 
-### C5. vnet net driver and Quake integration (native), room host/join
+### C4. vnet net driver and rooms in the engine (native first)
 
-- **Goal:** native `q2ded` can host a relay room over relay-UDP and talk to
-  vnet clients through the full Quake connectionless and netchan protocol,
-  including fragmented packets; the OS-socket path is unchanged when no relay
-  is configured.
-- **Files:** `src/backends/generic/net_vnet.c` + header, `src/common/header/common.h`
-  (`NA_VNET`), `src/backends/unix/network.c`, `src/backends/windows/network.c`
-  (mirror; no MinGW here, so reviewed by reading), `src/common/frame.c` or
-  `network.c` (per-frame poll), `src/server/sv_init.c` only if the
-  host-room trigger needs `Com_ServerState()` context, `CMakeLists.txt`
-  (test targets), `tests/net/q2probe.c` (a tiny native Quake protocol client
-  built on the driver: joins a room, speaks OOB), `tests/net/relay_e2e.sh`
-  (or a ctest driver script).
-- **Scope:** D6, D7, D8 for native. Room code line on stdout. `NET_Sleep`
-  with `vnet_wait`. `NET_Config(false)` destroys the context. Log vnet
-  messages through `Com_DPrintf`. Counters visible via a `net_vnetstats`
-  command.
+- **Goal:** the shared driver works natively: a native `q2ded` or native
+  client hosts or joins rooms over relay-UDP with Quake's full protocol,
+  fragmented packets included; plain UDP is unchanged without a relay.
+- **Consult:** `DL:src/i_vnet.c`, `DL:src/i_vnet.h` (status API for lobby and
+  page), `DL:doco/browser/01-vnet-transport.md` (scope, errors, Outcome's "For
+  later briefs"), `DL:doco/browser/code-facts.md` §13,
+  `DL:tests/net/lib.sh` (relay start, room-code read, cleanup, output caps),
+  `DL:tests/net/test-relay.sh`, `DL:tests/net/test-relay-errors.sh`.
+- **Files:** `src/backends/generic/net_vnet.c` + header (status API:
+  state, room code, own address, member cap, last error, counters),
+  `src/common/header/common.h` (`NA_VNET`), `src/backends/unix/network.c`,
+  `src/backends/windows/network.c` (mirror; reviewed by reading),
+  per-frame poll, `src/client/menu/menu.c` (native: with `net_relay_udp` set,
+  Join Server offers a "room code" field and Start Network Server shows the
+  code; unchanged otherwise), `tests/net/q2probe.c` (a tiny Quake protocol
+  client on the driver), `tests/net/lib.sh`, `tests/net/test-relay.sh`,
+  `tests/net/test-relay-errors.sh`.
 - **Acceptance:**
-  1. Without `net_relay_udp`, behaviour is byte-for-byte the old path:
-     `q2ded +map demo1` opens UDP 27910 as before (reviewer checks
-     `ss -lun`), and the driver is never created.
-  2. `tests/net/relay_e2e.sh` (run by ctest when Go is found): builds the
-     relay from the FetchContent source (`go build ./cmd/vnet-relay`), starts
-     it on `127.0.0.1:0`, starts `q2ded +set net_relay_udp 127.0.0.1:<port>
-     +set maxclients 4 +set deathmatch 1 +set rcon_password x +map demo1`
-     (as a non-root user, demo data from `fetch-demo-data.sh`), reads the
-     `Room code:` line, then runs `q2probe room:<code>` which must:
-     (a) get a `challenge` reply to `getchallenge`; (b) get `client_connect`
-     to a `connect` (real userinfo, qport); (c) get the full `rcon x cvarlist`
-     output, which arrives as several ~1384-byte OOB packets, so every one is
-     fragmented and must reassemble exactly (compare against a direct
-     loopback/`cvarlist` dump or check structure); (d) send one >1100-byte
-     OOB packet to the server and see the server's response proving it was
-     reassembled. All within a timeout; the script exits non-zero otherwise.
-  3. Same script with `VNET_IMPAIR="lat=40,jit=20,loss=3,dup=2,reorder=5,seed=1"`
-     on the probe and `seed=2` on `q2ded`: challenge and connect still succeed
-     (retries), no corrupted rcon output (partial loss is allowed).
-  4. Failure handling: `connect room:ZZZZZZ` (no such room) makes the probe
-     (and the client code path) stop with a message, not retry forever;
-     killing the relay makes the host announce the failure and, after the
-     relay restarts, a new room code.
-  5. Mixed mode: with `net_relay_udp` set, a plain UDP `getchallenge` to
-     `127.0.0.1:27910` (e.g. `printf '\xff\xff\xff\xffgetchallenge\n' | nc -u`)
-     is still answered.
-- **Tests:** ctest unit + e2e; manual review of the Windows mirror.
-- **Depends on:** C4. **Risk:** high (protocol integration, address
-  semantics, lifecycle across `NET_Config` calls). **Tier:** advanced — the
-  core of the networking design, many interacting states.
+  1. Without `net_relay_udp` the old path is untouched: `q2ded +map demo1`
+     listens on UDP 27910 as before and no vnet context is created.
+  2. `tests/net/test-relay.sh`: relay on `127.0.0.1:0`; `q2ded +set
+     net_relay_udp 127.0.0.1:<port> +set maxclients 4 +set deathmatch 1 +set
+     rcon_password x +map demo1` (non-root); the `Room code:` line is read;
+     `q2probe room:<code>` gets `challenge`, then `client_connect`, then the
+     full `rcon x cvarlist` output (several ~1384-byte OOB packets, each
+     fragmented, reassembled exactly), and the server proves it reassembled
+     a > 1100-byte OOB packet from the probe.
+  3. The same with `VNET_IMPAIR` (seed per process): challenge and connect
+     still succeed; no corrupted output.
+  4. `test-relay-errors.sh`: no relay configured, bad code, no such room,
+     room full, relay unreachable, relay killed mid-game (host announces and
+     re-creates a room) — each ends with its message within a time limit, no
+     endless retry.
+  5. Mixed mode: with a relay set, a plain UDP `getchallenge` to
+     `127.0.0.1:27910` is still answered.
+  6. If `libsdl2-dev` is installable here (it was in an apt dry run), a
+     native client built with `WITH_SDL3=no` under `xvfb-run` joins the
+     `q2ded` room with `connect room:<code>` and reaches the game (console
+     log); otherwise state that it was not run.
+- **Depends on:** C3. **Risk:** high. **Tier:** advanced — the core of the
+  networking design with many interacting states.
 
-### C6. Browser networking: RELAY_AUTO, room UI, cross-platform play
+### C5. Browser netplay and hosting from a browser tab (hidden and slow tabs included)
 
-- **Goal:** browser clients join native or browser hosts through the relay;
-  a browser listen server hosts a room.
-- **Files:** `CMakeLists.txt` (vnet in the Emscripten target, already linked
-  in C4; verify `websocket.js`), `src/backends/generic/net_vnet.c`
-  (Emscripten specifics: RELAY_AUTO, `wake` hook scheduling a poll, 1 Hz
-  timer poll, JS hook for room code/status), `src/backends/unix/network.c`
-  (no OS sockets under Emscripten), `src/client/menu/menu.c` (Join Server:
-  "room code" field; Start Network Server shows the room code once READY;
-  hide LAN search under Emscripten), `stuff/emscripten/loader.js` /
-  `shell.html` (relay URL from deploy config or `?relay=`; `?room=CODE` →
-  `+connect room:CODE`; room code/share link display; connection status),
-  `stuff/emscripten/test/net_*.test.js`.
-- **Acceptance (local relay `-udp 127.0.0.1:0 -http 127.0.0.1:0`):**
-  1. Native host, browser client: `q2ded` hosts `demo1` deathmatch as in C5;
-     headless Chromium opens `?relay=ws://127.0.0.1:<http>/vnet&room=<code>`;
-     test asserts the client reaches the game (`ca_active`, exposed through a
-     console line or a `Module` status callback) and `q2ded` prints the
-     player's "entered the game" line; the client stays connected for 20 s
-     (no "Server disconnected"/timeout).
-  2. Browser host, browser client: page A runs `+set maxclients 4 +set
-     deathmatch 1 +map demo1`, its room code is read via the JS hook; page B
-     joins with `?room=`; both see each other in `players` / score output.
-  3. Browser client, native host with `VNET_IMPAIR` on `q2ded`
-     (`lat=60,jit=20,loss=2,seed=3`): client still reaches the game and stays
-     connected 20 s.
-  4. `connect room:ZZZZZZ` in the browser shows "no such room" and returns to
-     the menu.
-  5. Optional if time allows: the same as 1 over WebTransport (`relay -wt
-     127.0.0.1:0 -dev-cert`, hash passed via `net_relay_certhash`), asserting
-     `st.transport == "relay-wt"` is logged.
-- **Depends on:** C2, C5 (C3 for nicer UI, not required). **Risk:** high
-  (async browser transports, timing, test orchestration of three processes).
-  **Tier:** advanced — cross-process debugging and asynchronous lifecycle.
+- **Goal:** a browser tab hosts a room as a listen server and keeps it
+  playable while hidden; browsers and native players join in every
+  combination. This is the main goal of the project.
+- **Consult:** `DL:doco/browser/04-browser-netplay.md` (scope, failures end
+  visibly, test knobs), `DL:doco/browser/04b-hidden-slow-tabs.md` (design and
+  Outcome, incl. the "no real hidden tab" concern),
+  `DL:doco/browser/code-facts.md` §6 and §13, `DL:src/sdl/i_web.c` (wake via
+  `MessageChannel`, hidden pass, stats `Module.dlHidden`),
+  `DL:web/page.js` (relay from config, `relay=`/`relay_wt=`/`relay_cert=`
+  test hooks), `DL:tests/web/netplay.js` (scenarios `hidden-host`,
+  `hidden-joiner`, `hidden-thin`, `frozen-*`, `impaired`).
+- **Files:** `src/backends/generic/net_vnet.c` (Emscripten: RELAY_AUTO from
+  `net_relay`/`net_relay_wt`/`net_relay_certhash`, `wake`, timer poll, status
+  callbacks to the page), `src/backends/unix/network.c` (no OS sockets under
+  Emscripten), `src/common/frame.c` / a new `src/backends/emscripten/web.c`
+  (hidden pass: no drawing, elapsed clamp, stats), `web/page.js` (relay rules
+  of D15, status line, hidden stats for tests), `tests/web/netplay.js`,
+  `tests/net/lib.sh` (shared relay helpers).
+- **Acceptance (local relay; console commands via test hooks):**
+  1. Browser host + browser joiner (`+set maxclients 4 +set deathmatch 1
+     +map demo1`, joiner `connect room:<code>`): both in the game, each sees
+     the other in `score`/`players` output; 30 s without disconnect.
+  2. Browser host + native joiners: `q2probe` (connect and rcon with
+     fragmented replies) and, if built in C4, the native client.
+  3. Native `q2ded` host + browser joiner reaches the game and stays 30 s.
+  4. Hidden host (imitated as `DL` does: `document.hidden`, `visibilitychange`,
+     no rAF, timers held to 1 s): for 30 s the host's server frame rate stays
+     at >= 90% of nominal and the joiner keeps receiving snapshots; 0 frames
+     drawn while hidden; with the wake disabled (throwaway) the rate drops
+     clearly (proves the test). Same for a hidden joiner. A hidden
+     single-player tab still pauses.
+  5. A real hidden tab once: headed Chromium under `xvfb-run`, host window
+     minimized via CDP (`Browser.setWindowBounds` `minimized`), 60 s, same
+     checks as 4 (report the result even if only partly conclusive).
+  6. Frozen tabs: joiner frozen 3 s recovers; frozen past the timeout is
+     dropped by the host and its page says so; frozen host → joiners see a
+     plain "host stopped answering".
+  7. Impaired native leg (`VNET_IMPAIR` on `q2ded`, `lat=60,jit=20,loss=2`):
+     browser joiner still plays 30 s. Optional: WebTransport with a
+     `-dev-cert` relay (`st.transport` = `relay-wt` logged).
+- **Depends on:** C2, C4. **Risk:** high. **Tier:** advanced —
+  asynchronous browser transports, throttling and three-process tests.
 
-### C7. Hidden tabs and browser listen-server robustness
+### C6. Host and join from the page and the game (lobby)
 
-- **Goal:** a browser listen server keeps its room playable while its tab is
-  hidden; a hidden client keeps its connection.
-- **Files:** `src/common/frame.c` / Emscripten main-loop glue,
-  `src/backends/generic/net_vnet.c` (wake → `MessageChannel` frame), a small
-  worker script in `stuff/emscripten/`, `loader.js` (visibility handling),
-  tests.
-- **Scope:** D10. While hidden: frames are driven by network wake-ups and a
-  worker ticker, rendering and audio mixing may be skipped, server frames
-  continue; on visible again, rAF resumes without a time jump that would
-  make the server run a burst of catch-up frames (clamp elapsed time as
-  `Qcommon_Frame` expects).
+- **Goal:** anyone can host or join without typing commands: page buttons,
+  invite links, the game's menus and the console; a room panel; every failure
+  explained in plain words.
+- **Consult:** `DL:doco/browser/05-host-and-join.md` (scope A–E, tests table,
+  Outcome incl. play-test notes), `DL:web/lobby.js` (code parsing, invite
+  link, room panel, `Module.dlCommands`, plain messages),
+  `DL:web/index.html` (`#online`, `#room`), `DL:doco/browser/playing-online.md`,
+  `DL:tests/web/lobby.js`.
+- **Files:** `web/lobby.js`, `web/index.html`, `web/page.js`;
+  `src/backends/emscripten/web.c` (room status: code, players and names,
+  max; commands from the page between frames, `Module.q2Commands`);
+  `src/client/menu/menu.c` (browser: Join Server = room code field; Start
+  Network Server hosts a room and shows the code; no LAN search);
+  `src/client/cl_network.c`/`net_vnet.c` (bare code accepted in the browser;
+  plain failure texts); `doc/browser-port/playing-online.md`.
+- **Scope:** `?host` and `?join=CODE` (validated against vnet's room-code
+  alphabet; a link never chooses the relay); start-screen "Host an online
+  game" (choices: game directory among those with data, deathmatch/coop,
+  map from the data, max players ≤ room cap) and "Join with a code" (pasted
+  invite link works); room panel (code, copy invite link, players n/max with
+  names, Leave game → back to the start screen, a second game in the same
+  page works); Q2 menus and `connect` as above; failures: no relay, bad code,
+  no such room, room full, relay unreachable/lost, host left, kicked, server
+  full, protocol/version mismatch, missing game data for the host's game
+  directory (no pak transfer, D14).
+- **Acceptance:** Playwright scenarios as in `DL`'s 05 table, adapted:
+  `page-host-link` (second page uses the link read from the panel),
+  `buttons` (keyboard only), `host-options` (deathmatch, map, max players
+  reach the server's cvars), `menu-host` (Start Network Server driven by
+  keys; a native `q2probe` joins), `menu-join` (room code typed in the Join
+  Server menu), `console-connect`, `panel` (count and names follow a join
+  and a leave; Leave game; second game), `failures` (each case's message on
+  the page and in the game), `no-relay` (no buttons; `?host`/`?join` start
+  nothing; a relay URL in the link is ignored).
+- **Depends on:** C5. **Risk:** medium-high. **Tier:** advanced — many
+  page/engine interactions and failure paths across processes.
+
+### C7. Game data, upload, persistence, and the Quake II–themed page design
+
+- **Goal:** the page downloads the demo by default, accepts the player's
+  retail data, remembers everything across visits, and looks distinctive
+  (D13, D14).
+- **Consult:** `DL:web/data.js` (download with progress, size/SHA-256 checks,
+  IndexedDB cache, `askPersistent`, error kinds), `DL:web/iwads.js` and
+  `DL:tests/web/iwad-table.js`, `DL:web/pwads.js` (zip reading, file store,
+  list UI), `DL:web/page.js` (sync queue, Escape under pointer lock,
+  `browserKey`, `toggleFullscreen`, `primeAudio`),
+  `DL:doco/browser/03-data-download.md`, `DL:doco/browser/data-hosting.md`,
+  `DL:tests/web/data.js`, `DL:tests/web/data-server.js`,
+  `DL:tests/web/persist.js`, `DL:tests/web/fullscreen.js`.
+- **Files:** `web/data.js`, `web/gamedata.js`, `web/page.js`,
+  `web/index.html`, `web/page.css` (the new design), `web/config.js`
+  (`data` = demo archive by default, with size and SHA-256);
+  `src/backends/emscripten/web.c` (`Sys_SyncPersistent()` after
+  config/save writes); tests.
+- **Scope:** D14 in full (demo archive extraction, retail upload by folder,
+  files or zip, identification table, IndexedDB cache with "forget my data",
+  clear errors: no `pak0.pak`, wrong file, quota); IDBFS persistence of
+  config and saves; pointer lock, Escape, browser-key suppression, audio
+  unlock, fullscreen; the D13 visual design over landing, upload, lobby and
+  room panel (structure from `DL`, look new).
 - **Acceptance:**
-  1. Playwright with headed Chromium under `xvfb-run` (real visibility):
-     browser host + browser client as in C6.2; minimize the host window via
-     CDP (`Browser.setWindowBounds` `windowState: "minimized"`), confirm
-     `document.hidden` is true and rAF has stopped (counter), keep it hidden
-     60 s while the client stays connected, the server's frame counter
-     (exposed via a cvar/console line) advances at >= 80% of its nominal
-     rate, and the client receives snapshots (its own frame/`cl.frame`
-     sequence advances); restore and continue.
-  2. Hidden *client* for 60 s (native host): no disconnect, resumes.
-  3. No change in behaviour while visible (C2 smoke and C6 tests still pass).
-- **Depends on:** C6. **Risk:** medium-high (browser throttling details).
-  **Tier:** advanced — timing/throttling behaviour that is hard to test and
-  reason about.
+  1. `tests/web/data.js`: default download with progress, SHA-256 checked,
+     extracted files byte-identical to `scripts/fetch-test-data.sh`'s;
+     reload makes no request (cache); truncated/wrong file refused with
+     plain text; quota failure shown; "forget" clears the cache.
+  2. Upload: a folder with retail-shaped files (generated stand-ins with the
+     right names; real retail hashes only checked by the table test) is
+     identified and stored; a demo `pak0.pak` picked by file input works;
+     after reload no re-upload. `tests/web/gamedata-table.js` checks
+     `gamedata.js` against `scripts/fetch-test-data.sh` and
+     `doc/020_installation.md`.
+  3. `tests/web/persist.js`: archived cvar and a save game survive a reload.
+  4. Keys: Tab/F1/Backspace/`'` do not leave the canvas or trigger browser
+     actions; Escape under pointer lock reaches the menu.
+  5. Design: screenshots of the landing, upload and lobby states at desktop
+     and phone widths attached to the chunk notes; no id artwork or logos in
+     the repo; keyboard-only navigation works; `prefers-reduced-motion`
+     honoured.
+- **Depends on:** C2 (C6 for the lobby styling). **Risk:** medium.
+  **Tier:** standard — mostly page work against a clear reference; the
+  design part should use the frontend-design guidance.
 
-### C8. Documentation, deploy packaging, one-shot test runner
+### C8. Addon game modules: ctf, The Reckoning (xatrix), Ground Zero (rogue)
 
-- **Goal:** a user can build, test, deploy and mod the browser port from the
-  docs alone.
-- **Files:** `doc/browser-port/README.md` (build: `setup.sh`, `build.sh`;
-  data; deploy layout: `quake2.{html,js,wasm}`, `baseq2/game.wasm`,
-  `files.json`, required MIME type `application/wasm`, which data may be
-  hosted (Q2); relay deployment: pointer to vnet `relay/README.md`, ports,
-  `wss://` behind a TLS proxy, WebTransport certificate; room usage; native
-  `q2ded` hosting a room; building a mod `game.wasm` with the exact flags and
-  `check-game-abi.sh`; known limitations: GLES3 only, no cURL downloads, no
-  LAN browser, game module state persists across reloads, hidden-tab caveats),
-  `doc/060_multiplayer.md` (short section on rooms), `doc/040_cvarlist.md`
-  (new cvars), `stuff/emscripten/test-all.sh` (setup check, fetch data,
-  native ctest, web build, all Playwright tests; non-zero on any failure),
-  `stuff/emscripten/package.json` + lockfile for Playwright, `.gitignore`
-  if needed.
+- **Goal:** the three official addons are built as `game.wasm` (browser) and
+  `game.so` (native), selectable and hostable when their data is present.
+- **Consult:** the addons' own `Makefile`s and READMEs;
+  `DL:web/pwads.js` and `DL:doco/browser/07-pwads.md` (per-game file lists,
+  limits; not their host-to-joiner transfer, D14).
+- **Files:** `scripts/fetch-addons.sh` (pinned commits, git only),
+  `CMakeLists.txt` (one side-module target per addon from
+  `$DEPS_DIR/addons/<name>/src`, output `release/<name>/game.wasm`, ABI
+  check), `scripts/build-wasm.sh`, `scripts/build-native.sh --addons`,
+  `web/gamedata.js` (which data each game needs), `web/page.js`/`lobby.js`
+  (game choice), `tests/web/gameload.js` (all four modules).
 - **Acceptance:**
-  1. `stuff/emscripten/test-all.sh` runs green from a clean clone in this
-     environment (with `EMSDK_DIR` pointing at the existing SDK).
-  2. A reviewer following README.md from scratch (without reading the code)
-     can produce a deploy directory and play the demo locally.
-  3. No model names, machine-specific `/tmp` paths or secrets in the repo.
-- **Depends on:** C1–C7. **Risk:** low. **Tier:** standard — writing and
+  1. `scripts/fetch-addons.sh` is idempotent and checks out exactly the
+     pinned commits.
+  2. `scripts/build-wasm.sh` produces `release/{baseq2,ctf,xatrix,rogue}/game.wasm`;
+     `check-game-abi.sh` passes on each; `tests/web/gameload.js` loads each
+     in node and Chromium and runs `GetGameAPI` + `Init`.
+  3. `scripts/build-native.sh --addons` produces each addon's `game.so`.
+  4. The page offers an addon only when its data is present; with stand-in
+     data the right `+set game <name>` reaches the engine and its
+     `game.wasm` is the one loaded (log line). Hosting an addon room sets the
+     joiner's game directory; a joiner without the data gets the D14 message.
+  5. Play-test steps for retail owners written into the chunk notes
+     (automated play needs retail data, which is not available here).
+- **Depends on:** C7 (C2 for the build part). **Risk:** low-medium.
+  **Tier:** standard — build plumbing proven by the spike, plus page wiring.
+
+### C9. Deployment guide, docs, release packaging, one-shot test runner
+
+- **Goal:** the user can deploy the page and their own relay (reachable only
+  from their domain) and native players can join, from the docs alone.
+- **Consult:** `DL:doco/browser/deploy.md` (Apache + TLS, relay under
+  systemd, `-origins`, WebTransport certificate, desktop players, "Check
+  it", troubleshooting), `DL:doco/browser/06-deployment-guide.md`,
+  `DL:doco/browser/data-hosting.md`, `DL:doco/browser/playing-online.md`,
+  `DL:doco/browser/building.md`, `DL:doco/browser/README.md` (status table,
+  settled decisions), `DL:tests/deploy/`.
+- **Files:** `doc/browser-port/README.md`, `building.md`, `deploy.md`,
+  `data-hosting.md`, `playing-online.md` (from C6), `code-facts.md`,
+  `bugs.md`; `doc/060_multiplayer.md`, `doc/040_cvarlist.md` (new cvars);
+  `scripts/test-all.sh`; `tests/deploy/` (a check of the deployed layout as
+  `DL` has); release packaging script (deploy directory with
+  `index.html`, page files, `quake2.{js,wasm}`, `*/game.wasm`, `config.js`
+  template; data not included).
+- **Acceptance:**
+  1. `scripts/test-all.sh` runs green from a clean `--recurse-submodules`
+     clone here (with `EMSDK_DIR` set).
+  2. Following `deploy.md` in the container (as `DL` 06 did): web server with
+     correct MIME types and caching, relay with `-origins` set to the site,
+     page with `relay` in `config.js`, `testMode: false`; a browser host and
+     a browser joiner and a native joiner play through it; `?test=1` does
+     nothing on that page.
+  3. No relay URL, model names, machine-specific `/tmp` paths or secrets in
+     the repo; `config.js` ships with `relay: ''`.
+- **Depends on:** C1–C8. **Risk:** low. **Tier:** standard — writing and
   scripting against finished behaviour.
 
 ---
 
 ## 4. Testing resources and conventions
 
-- **Demo data is downloadable here** (checked: HTTP 200, MD5 matches, the
-  self-extracting ZIP unpacks with `unzip`). `fetch-demo-data.sh` downloads it
-  into `$DEPS_DIR/q2demo/`, verifies both MD5s and extracts
-  `baseq2/pak0.pak`, `baseq2/players/` and `license.txt`. Never commit the
-  data. The id licence allows free electronic redistribution for
-  non-commercial use only with the licence attached; tests serve it locally.
-- **Root:** this environment runs as root and `unix/main.c` refuses to run as
-  root, so native test scripts start `q2ded` with
-  `setpriv --reuid=nobody --regid=nogroup --clear-groups` and a writable
-  `HOME`. (Do not remove upstream's check.)
-- **No native SDL here** (no `sdl3`/`sdl2` dev packages), so native tests use
-  `q2ded`, `game.so` and the `q2probe` tool, not the native client. The
-  browser covers the client side.
-- **Browser:** Playwright + Chromium are installed (`require('playwright')`,
-  `chromium.launch()`); headless Chromium has WebGL2. Headed runs for C7 use
-  `xvfb-run` (installed). Serve files from a local HTTP server; avoid ports
-  Chromium marks unsafe.
-- **Relay:** Go is installed; `go build ./cmd/vnet-relay` in the vnet
-  `relay/` directory; it prints a `LISTEN udp=... http=...` line to read the
-  bound ports from.
-- **Determinism:** give each process its own `VNET_IMPAIR` seed.
+- **Demo data is downloadable here** (HTTP 200, MD5 matches; the
+  self-extracting exe reads as a plain ZIP with `unzip`). Never commit data.
+  The id licence allows free electronic redistribution for non-commercial use
+  with the licence attached.
+- **Root:** this environment runs as root and `unix/main.c` refuses to, so
+  native tests start `q2ded`/`quake2` with `setpriv --reuid=nobody
+  --regid=nogroup --clear-groups` and a writable `HOME`. Upstream's check
+  stays.
+- **Native client:** no SDL dev packages are installed; after `apt-get
+  update`, `apt-get install libsdl2-dev libgl-dev` resolves (dry run), and
+  Mesa's GLX is present, so a native SDL2 client under `xvfb-run` is
+  possible (C4, C5). Installing packages changes the container; the
+  coordinator decides. Without it native tests use `q2ded` and `q2probe`.
+- **Browser:** Playwright + Chromium installed; headless Chromium has WebGL2
+  but never really hides a page (imitate as `DL` does); `xvfb-run` exists for
+  a headed run with a minimized window. Avoid ports Chromium marks unsafe.
+- **Relay:** Go is installed; `scripts/build-relay.sh` builds
+  `ext/vnet/relay/cmd/vnet-relay`; it prints `LISTEN udp=... http=...`.
+- **Determinism:** a different `VNET_IMPAIR` seed per process.
+- **Retail and addon data are not available here:** addon gameplay is a
+  user play-test; automated tests use the demo and generated stand-ins.
 
 ---
 
 ## 5. Spike results (throwaway code in the session scratchpad, not in this repo)
 
-1. **Game as SIDE_MODULE (D3).** All 48 game sources compiled with
-   `-fPIC -fvisibility=hidden`, linked with `-sSIDE_MODULE=1` → `game.wasm`
-   450 KB, exporting only `GetGameAPI`, importing 33 libc symbols. A main
-   module that deliberately defines `Com_Printf`, `maxclients`, `dedicated`
-   and `com_token` loaded it with `dlopen` from MEMFS, called `GetGameAPI`
-   (`apiversion` 3, `edict_size` 892) and `ge->Init()` (game printed through
-   `gi.dprintf`, `num_edicts` 5, `max_edicts` 1024), and the engine's own
-   colliding globals were untouched. A `gi.error` from inside the game that
-   `longjmp`s back into the main module was caught, with both
-   `SUPPORT_LONGJMP=emscripten` and `=wasm`. Passed in node and in headless
-   Chromium (synchronous `dlopen` of the 450 KB module on the main thread).
-   Variants: `MAIN_MODULE=2` linked against `game.wasm`, `MAIN_MODULE=2` with
-   only `-sEXPORTED_FUNCTIONS=@list` (newline-separated file; the chosen
-   design), and `MAIN_MODULE=1` (+520 KB on the tiny test program). Needs
-   `ALLOW_MEMORY_GROWTH` (the default 16 MB aborted with OOM on `dlopen`).
-2. **SDL3 port in PIC mode** builds and links with `MAIN_MODULE=2` using the
-   local `EMCC_LOCAL_PORTS` clone.
-3. **vnet in a MAIN_MODULE** (all `src/*.c`, `-lwebsocket.js`, RELAY_AUTO
-   with a `ws://` URL) links (41 KB) and runs in Chromium: `vnet_create`
-   succeeds, status CONNECTING, transport `relay-ws`; its `EM_JS`
-   WebTransport glue is fine in a main module.
-4. **`getuid()` is 0 under Emscripten** → the root check in `unix/main.c`
-   must be skipped in browser builds.
+1. **Game as SIDE_MODULE (D3).** baseq2 → `game.wasm` 450 KB exporting only
+   `GetGameAPI`; loaded with `dlopen` from MEMFS by a main module that
+   defines colliding globals; `GetGameAPI` and `Init` ran; a `gi.error`
+   longjmp back into the engine was caught (both longjmp modes); node and
+   headless Chromium. Needs `ALLOW_MEMORY_GROWTH`.
+2. **SDL3 port in PIC mode** links with `MAIN_MODULE=2` (local port clone).
+3. **vnet in a MAIN_MODULE** links (41 KB) and runs in Chromium (CONNECTING,
+   `relay-ws`); its `EM_JS` WebTransport glue is fine.
+4. **`getuid()` is 0 under Emscripten** → skip the root check in the browser.
+5. **Addons (revision 2):** ctf (28 sources), xatrix (52) and rogue (62) at
+   the pinned commits compile with the C1 side-module flags with no source
+   change; `game.wasm` sizes 214 KB, 551 KB, 631 KB; `check-game-abi.sh`
+   passes on all three (29, 33, 36 imported functions, all in
+   `game-abi.txt`).
 
 ---
 
-## 6. Open questions for the user
+## 6. Decisions from the user, and open questions
 
-- **Q1. Relay for the browser build.** Which relay should deployments use by
-  default (a `wss://.../vnet` URL you operate, or always configured per
-  deploy/URL)? Is a WebTransport endpoint with a public certificate planned,
-  or is WebSocket-only acceptable to start?
-- **Q2. Demo data hosting.** May the deployed page serve the id Quake II demo
-  `pak0.pak` (non-commercial, with `license.txt` alongside), or must every
-  user supply data (upload) themselves? The build and tests work either way.
-- **Q3. Mods.** Should the official mission packs/mods (ctf, xatrix, rogue:
-  separate yquake2 repositories) be built as `game.wasm` too, which would also
-  harden `game-abi.txt`, or is baseq2 enough for now?
-- **Q4. GNU Makefile.** Should native builds made with the (upstream-preferred)
-  Makefile also get vnet/relay support (`WITH_VNET=yes`, vendored sources per
-  vnet's "Vendoring without CMake"), or is CMake the only vnet-enabled native
-  build?
-- **Q5. Priorities.** Is a browser *listen server* (C7) as important as
-  browser clients joining native `q2ded` hosts? If not, C7 can be deferred.
+Answered (9 Dec 2026), see section 0: relay from deploy configuration only;
+demo served by default plus retail upload; ctf/xatrix/rogue built; native
+Makefile gets vnet (primary); browser-tab hosting has priority; consistency
+with the Doom Legacy port, with a more distinctive design.
+
+Still open:
+
+- **Q6. The 3.20 point release.** `q2-3.20-x86-full-ctf.exe` (Yamagi mirror)
+  contains `baseq2/pak1.pak`, `pak2.pak` and `ctf/pak0.pak`, which retail
+  owners need for CTF and the 3.20 content. May the page offer it for
+  download (like the demo), or must retail owners upload it too? Its
+  redistribution terms need checking either way.
+- **Q7. Uploaded mods with their own `game.wasm`.** Allow a player to add a
+  third-party mod directory including its `game.wasm` (code that runs in the
+  page with access to the page's stored data), or only data-only mods and
+  the four built-in game modules? Proposal: allow, with a clear warning, own
+  tab only (joiners never receive game code: Quake II clients do not run it).
+- **Q8. Installing `libsdl2-dev` in the development container** for native
+  client tests (C4, C5), or test natively with `q2ded` and the probe only?
+- **Q9. Windows native.** The Makefile's MinGW build gets the same vnet lines
+  but cannot be built or tested here. Acceptable as "reviewed, untested", or
+  should a MinGW cross toolchain be installed for a compile check?
