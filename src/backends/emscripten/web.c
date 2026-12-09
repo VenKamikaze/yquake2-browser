@@ -358,6 +358,21 @@ EM_JS(void, web_wake, (void), {
 	}
 });
 
+/* The config or a saved game was just written below the persisted folder
+   (the game's home): the page writes it to IndexedDB (IDBFS) now, after a
+   moment's wait for further writes (page.js, Module.q2SyncPersistent). */
+EM_JS(void, web_sync_persistent, (void), {
+	if (Module.q2SyncPersistent) {
+		Module.q2SyncPersistent();
+	}
+});
+
+void
+Sys_SyncPersistent(void)
+{
+	web_sync_persistent();
+}
+
 EM_JS_DEPS(web_deps, "$stringToNewUTF8,$UTF8ToString");
 
 /* The next console command the page queued, or NULL (free it). */
@@ -658,7 +673,7 @@ Sys_WebGameDataMissing(const char *gamedir)
 		{
 			Sys_WebNetNote("no-data", web_addons[i].name,
 					va("the host plays %s (%s), and this page has no game data for it: add its data first "
-					"(nothing from a pak is sent between players)", web_addons[i].name, web_addons[i].dir));
+					"(id Software's paks are never sent between players)", web_addons[i].name, web_addons[i].dir));
 			return true;
 		}
 	}

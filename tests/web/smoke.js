@@ -66,10 +66,11 @@ async function main() {
     t.check((await page.evaluate(() => window.q2State)) === 'ready', 'the page loaded the build and the data and offers the start button');
 
     // The picture check must be able to fail: the canvas before the game starts is black.
-    await page.evaluate(() => { document.getElementById('overlay').hidden = true; });
+    // (before the game starts the page keeps the canvas out of sight: show it, as it is while the game runs)
+    await page.evaluate(() => { document.getElementById('overlay').hidden = true; document.getElementById('stage').classList.add('running'); });
     const before = await t.canvasStats(page);
     t.check(before.lit <= LIT_MIN, `picture check: the canvas before the game starts counts as black (${(100 * before.lit).toFixed(1)}% lit)`);
-    await page.evaluate(() => { document.getElementById('overlay').hidden = false; });
+    await page.evaluate(() => { document.getElementById('overlay').hidden = false; document.getElementById('stage').classList.remove('running'); });
 
     // 1. the timedemo
     const p0 = await pace(page);
@@ -165,9 +166,19 @@ async function main() {
       await n.context.close();
     }
 
-    // 6. a fatal error (no pak0.pak: only license.txt is given): Sys_Error ends the game and the page shows the error
+    // 6a. no game data (no pak0.pak: only license.txt is given): the page does not start the game, it asks for files
     {
       const e = await t.open(env, '?test=1&persist=0&audio=dummy&nolock=1&files=/license.txt', undefined, INIT);
+      await t.waitState(e.page, ['ready', 'needdata', 'error'], 120000);
+      const r = await e.page.evaluate(() => ({ state: window.q2State, start: !document.getElementById('start').hidden,
+        panel: document.getElementById('datapanel').open, status: document.getElementById('status').textContent }));
+      t.check(r.state === 'needdata' && !r.start && r.panel && /pak0\.pak/.test(r.status), `without pak0.pak the page offers no start button and opens its data panel (state ${r.state}, "${r.status.replace(/\n/g, ' / ')}")`);
+      await e.context.close();
+    }
+
+    // 6. a fatal error (a pak0.pak that is not a pak: license.txt in its place): Sys_Error ends the game and the page shows the error
+    {
+      const e = await t.open(env, '?test=1&persist=0&audio=dummy&nolock=1&files=/license.txt=baseq2/pak0.pak', undefined, INIT);
       await t.waitState(e.page, ['ready', 'error'], 120000);
       await e.page.click('#start');
       let st;
@@ -175,7 +186,7 @@ async function main() {
       const r = await e.page.evaluate(() => ({ exit: window.q2Exit, status: document.getElementById('status').textContent,
         reload: !document.getElementById('reload').hidden }));
       t.check(st === 'error' && r.reload, `a fatal error (no game data) ends the game in the page's error state (state ${st}, reload button ${r.reload})`);
-      t.check(r.exit && r.exit.code === 1 && /colormap\.pcx/.test(r.status), `... with the game's error on the page: "${r.status.replace(/\n/g, ' / ')}"`);
+      t.check(r.exit && r.exit.code === 1 && /not a pack file/.test(r.status), `... with the game's error on the page: "${r.status.replace(/\n/g, ' / ')}"`);
       t.check(e.errors.length === 0, '... and no uncaught page error', e.errors.join(' | '));
       await e.context.close();
     }

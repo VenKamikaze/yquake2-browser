@@ -757,6 +757,7 @@ int FS_LoadFile2(const char *path, void **buffer, int pad);
 int FS_LoadFile(const char *path, void **buffer);
 #define FS_FileExists(path) (FS_LoadFile2(path, NULL, 0) >= 0)
 qboolean FS_FileInGamedir(const char *file);
+qboolean FS_LastFileFromIdPak(const char **name, const char **why);
 qboolean FS_AddPAKFromGamedir(const char *pak);
 const char* FS_GetNextRawPath(const char* lastRawPath);
 strlist_t FS_ListMods(void);
@@ -900,6 +901,15 @@ qboolean Sys_Realpath(const char *in, char *out, size_t size);
 #ifdef _WIN32
 void Sys_RedirectStdout(void);
 void Sys_SetHighDPIMode(void);
+#endif
+
+// The config or a saved game was written: the browser keeps them in
+// IndexedDB and is asked to write there now (backends/emscripten/web.c);
+// nothing to do on other platforms.
+#ifdef __EMSCRIPTEN__
+void Sys_SyncPersistent(void);
+#else
+#define Sys_SyncPersistent() ((void)0)
 #endif
 
 // Browser only (frame.c): one pass of the main loop

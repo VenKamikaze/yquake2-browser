@@ -523,6 +523,8 @@ SV_Savegame_f(void)
 	/* copy it off */
 	SV_CopySaveGame("current", dir);
 
+	Sys_SyncPersistent();
+
 	Com_Printf("Done.\n");
 }
 

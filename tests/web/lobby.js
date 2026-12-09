@@ -550,7 +550,7 @@ async function failures() {
     check(/^Server is full\.$/m.test(await b.out()), 'the game is full: the game\'s own words are on its console');
     // a joiner asks the host for a file from its pak: never sent
     await a.cmd('cmd download models/items/armor/body/tris.md2');
-    check(!!(await host.waitOut(/^Not sending models\/items\/armor\/body\/tris\.md2 to Anna: it is in a pak/m, 5000)), 'a file from a pak is never sent: the host refuses it');
+    check(!!(await host.waitOut(/^Not sending models\/items\/armor\/body\/tris\.md2 to Anna: it is in .*an id Software pak/m, 5000)), 'a file from a pak is never sent: the host refuses it');
     check(!!(await a.waitOut(/^Server does not have this file\.$/m, 5000)), '... and the joiner is told it does not have it');
     await host.cmd('kick Anna');
     await timed('kicked', a, /The host removed you from the game/, 15000);
@@ -880,7 +880,7 @@ async function noMap() {
     await L.command(x.page, `connect room:${sc}/10.0.0.1:${srv.port}`);
     const t = await waitFor(async () => { const v = await x.plain(); return /The host is playing the map elsewhere, which this page's game data does not include/.test(v) ? v : null; }, 30000);
     check(!!t, `the page says which map is missing ("${t || await x.plain()}")`);
-    check(!!(await srv.waitOut(/^Not sending maps\/elsewhere\.bsp to \w+: it is in a pak/m, 5000)), 'the host did not send the map from its pak', srv.text.slice(-600));
+    check(!!(await srv.waitOut(/^Not sending maps\/elsewhere\.bsp to \w+: it is in .*an id Software pak/m, 5000)), 'the host did not send the map from its pak', srv.text.slice(-600));
     check(/The host plays maps\/elsewhere\.bsp: this page's game data does not have it/.test(await x.out()), 'the game says so on its console');
     check(await x.ev(() => !document.getElementById('overlay').hidden && !!document.getElementById('joinbtn').offsetParent), 'the start screen is back, to try again');
     await checkNoFaults(pages);

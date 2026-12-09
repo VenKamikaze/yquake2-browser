@@ -31,6 +31,7 @@
 
 #include "header/common.h"
 #include "header/glob.h"
+#include "header/sha256.h"
 
 #ifdef USE_SYSTEM_MINIZIP
 #include <minizip/unzip.h>
@@ -80,6 +81,7 @@ typedef struct
 	FILE *pak;
 	unzFile *pk3;
 	qboolean isProtectedPak;
+	int idState; /* FS_PackIsId(): 0 not asked yet, 1 an id name, 2 an id hash, 3 not an id pak */
 	fsPackFile_t *files;
 } fsPack_t;
 
@@ -120,6 +122,7 @@ char datadir[MAX_OSPATH];
 char fs_gamedir[MAX_OSPATH];
 qboolean file_from_protected_pak;
 qboolean file_from_pak; /* the last file opened came from a pak or pk3 */
+static fsPack_t *file_pack; /* ... and this is that pack (NULL if none) */
 
 cvar_t *fs_basedir;
 cvar_t *fs_cddir;
@@ -418,6 +421,226 @@ FS_PackQuickSearch(const fsPack_t *pak, const char *name)
 }
 
 /*
+ * id Software's paks: which packs the server never passes on to players in a
+ * relay room (SV_BeginDownload_f; doc/browser-port/playing-online.md).
+ *
+ * A pack is one of id's if
+ *  (a) its SHA-256 is in fs_id_hashes below, whatever the file is called or
+ *      wherever it lies, or
+ *  (b) it has an id name in an id game directory (fs_id_names): this catches
+ *      versions nobody hashed here, and retail paks whose SHA-256 this table
+ *      does not have.
+ * Anything else is a third party's: its files are sent.
+ *
+ * The hash is taken on the first question about a pack and kept in the pack
+ * (idState), never at startup: hashing a retail pak0 (180 MB) takes a while.
+ * A pack whose size matches no entry is not read at all.
+ *
+ * The values are those of web/gamedata.js (tests/web/gamedata-table.js checks
+ * the two tables against each other and against doc/020_installation.md, which
+ * lists only MD5 sums). pak1, pak2 and ctf/pak0 of the 3.20 point release were
+ * hashed from q2-3.20-x86-full-ctf.exe (SHA-256 f82197c8...488baa) after their
+ * MD5 sums matched doc/020_installation.md. No SHA-256 of the retail baseq2
+ * pak0 (any version), of xatrix/pak0 or rogue/pak0 is documented anywhere
+ * reliable, so none is invented here: those are recognised by name only (the
+ * addons' hashes are to be added in C8).
+ *
+ * TO EXTEND: add a line to fs_id_hashes (size in bytes, SHA-256 as 64 lower
+ * case hex digits, a comment saying where it comes from) and to
+ * web/gamedata.js; names go in fs_id_names.
+ */
+static const struct
+{
+	const char *what;
+	long size;
+	const char *sha256;
+} fs_id_hashes[] = {
+	{"demo 3.14 baseq2/pak0.pak", 49951322,
+		"cae257182f34d3913f3d663e1d7cf865d668feda6af393d4ecf3e9e408b48d09"},
+	{"3.20 baseq2/pak1.pak", 12992754,
+		"678210ecd1b27dde1c645660333a1a7b139d849425793859657f804d379b62ad"},
+	{"3.20 baseq2/pak2.pak", 45055,
+		"cb88d584ef939d08e24433a6cf86274737303fac2bbd94415927a75e6b269dd8"},
+	{"3.20 ctf/pak0.pak", 12101005,
+		"04b4aab58c68a39f6ee59c47460f2c4e1bb9e4821d07df3f949d7706c919e16a"},
+	/* EXTEND HERE: xatrix/pak0.pak and rogue/pak0.pak (C8), further versions */
+};
+
+static const struct
+{
+	const char *dir;
+	const char *file;
+} fs_id_names[] = {
+	{"baseq2", "pak0.pak"},
+	{"baseq2", "pak1.pak"},
+	{"baseq2", "pak2.pak"},
+	{"ctf", "pak0.pak"},
+	{"xatrix", "pak0.pak"},
+	{"rogue", "pak0.pak"},
+};
+
+/* The SHA-256 of a whole file as hex, or false. */
+static qboolean
+FS_FileSHA256(const char *path, char hex[65])
+{
+	sha256_ctx_t ctx;
+	uint8_t digest[32];
+	static uint8_t buf[65536];
+	size_t n;
+	FILE *f = Q_fopen(path, "rb");
+
+	if (!f)
+	{
+		return false;
+	}
+
+	SHA256_Init(&ctx);
+
+	while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+	{
+		SHA256_Update(&ctx, buf, n);
+	}
+
+	n = ferror(f);
+	fclose(f);
+
+	if (n)
+	{
+		return false;
+	}
+
+	SHA256_Final(&ctx, digest);
+	SHA256_Hex(digest, hex);
+
+	return true;
+}
+
+static qboolean
+FS_PackIsId(fsPack_t *pack)
+{
+	const char *file, *dir, *p;
+	char dirname[MAX_QPATH];
+	size_t i, n;
+	long size = -1;
+
+	if (pack->idState)
+	{
+		return pack->idState != 3;
+	}
+
+	pack->idState = 3;
+
+	/* (b) the name: the last two parts of the path, DIR/FILE */
+	file = pack->name;
+
+	for (p = pack->name; *p; p++)
+	{
+		if (*p == '/' || *p == '\\')
+		{
+			file = p + 1;
+		}
+	}
+
+	dir = pack->name;
+
+	for (p = pack->name; p < file - 1; p++)
+	{
+		if (*p == '/' || *p == '\\')
+		{
+			dir = p + 1;
+		}
+	}
+
+	n = (size_t)(file - 1 - dir);
+
+	if (file > pack->name && n > 0 && n < sizeof(dirname))
+	{
+		memcpy(dirname, dir, n);
+		dirname[n] = '\0';
+
+		for (i = 0; i < sizeof(fs_id_names) / sizeof(fs_id_names[0]); i++)
+		{
+			if (!Q_strcasecmp(dirname, fs_id_names[i].dir) &&
+				!Q_strcasecmp(file, fs_id_names[i].file))
+			{
+				pack->idState = 1;
+				return true;
+			}
+		}
+	}
+
+	/* (a) the hash, only if the size is one a known pak has */
+	{
+		FILE *f = Q_fopen(pack->name, "rb");
+
+		if (f)
+		{
+			if (fseek(f, 0, SEEK_END) == 0)
+			{
+				size = ftell(f);
+			}
+
+			fclose(f);
+		}
+	}
+
+	for (i = 0; i < sizeof(fs_id_hashes) / sizeof(fs_id_hashes[0]); i++)
+	{
+		char hex[65];
+
+		if (fs_id_hashes[i].size != size)
+		{
+			continue;
+		}
+
+		if (!FS_FileSHA256(pack->name, hex))
+		{
+			break;
+		}
+
+		if (!strcmp(hex, fs_id_hashes[i].sha256))
+		{
+			pack->idState = 2;
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/*
+ * Did the last file opened by FS_FOpenFile (or FS_LoadFile) come from one of
+ * id Software's paks? The answer is looked up once per pack and kept.
+ * If not NULL, name gets the pack's path and why the reason in words.
+ */
+qboolean
+FS_LastFileFromIdPak(const char **name, const char **why)
+{
+	if (!file_from_pak || !file_pack)
+	{
+		return false;
+	}
+
+	if (!FS_PackIsId(file_pack))
+	{
+		return false;
+	}
+
+	if (name)
+	{
+		*name = file_pack->name;
+	}
+
+	if (why)
+	{
+		*why = (file_pack->idState == 1) ? "it has id's name for a pak in an id game directory" :
+				"its SHA-256 is that of an id pak";
+	}
+
+	return true;
+}
+
+/*
  * Finds the file in the search path. Returns filesize and an open FILE *. Used
  * for streaming data out of either a pak file or a seperate file.
  */
@@ -492,6 +715,7 @@ FS_FOpenFile(const char *rawname, fileHandle_t *f, qboolean gamedir_only)
 
 	file_from_protected_pak = false;
 	file_from_pak = false;
+	file_pack = NULL;
 	handle = FS_HandleForFile(name, f);
 	Q_strlcpy(handle->name, name, sizeof(handle->name));
 	handle->mode = FS_READ;
@@ -542,6 +766,7 @@ FS_FOpenFile(const char *rawname, fileHandle_t *f, qboolean gamedir_only)
 				//  because it's from pak, but save/bla/MAPname.sav/sv2 will have wrong case and can't be found then)
 				Q_strlcpy(handle->name, pack->files[i].name, sizeof(handle->name));
 				file_from_pak = true;
+				file_pack = pack;
 
 				if (pack->pak)
 				{

@@ -27,7 +27,12 @@ function summary(name) {
 async function start(mounts) {
   if (!fs.existsSync(path.join(BUILD, 'quake2.wasm'))) { throw new Error(`${BUILD}/quake2.wasm not found: run scripts/build-wasm.sh`); }
   if (!fs.existsSync(PAK0)) { throw new Error(`${PAK0} not found: run scripts/fetch-test-data.sh`); }
-  const server = await serve(BUILD, mounts || {}, 0);
+  // The tests that are not about the game data take the demo's pak0 as a plain file (config.js's data.files, for
+  // development); tests/web/data.js and the lobby's own config use the real thing.
+  const cfg = path.join(require('os').tmpdir(), `q2-test-config-${process.pid}.js`);
+  fs.writeFileSync(cfg, "window.Q2_CONFIG = { data: { files: [ { url: 'baseq2/pak0.pak', path: 'baseq2/pak0.pak' } ] }, relay: '', testMode: false };\n");
+  const server = await serve(BUILD, Object.assign({ '/config.js': cfg }, mounts || {}), 0);
+  server.on('close', () => { try { fs.unlinkSync(cfg); } catch (e) { /* gone */ } });
   const browser = await chromium.launch();
   return { server, browser, base: `http://127.0.0.1:${server.address().port}/index.html` };
 }

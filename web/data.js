@@ -1,0 +1,668 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Game data for the browser build (doc/browser-port/PLAN.md, C7, D14): the demo archive downloaded, checked and read in
+// the browser; the player's own retail files (folder, files or zip); the 3.20 point release dropped onto the page; all
+// kept in the page's own IndexedDB database across visits. No page code here: page.js shows the progress and the
+// messages and writes the files into the game's data directory.
+// Adapted from VenKamikaze/doomlegacy-browser web/data.js (SHA-256 with a plain JavaScript fallback, the error kinds,
+// the progress download, the IndexedDB helpers) and web/pwads.js (reading a zip's central directory, inflating with
+// DecompressionStream, CRC-32); the Quake II parts (paks, game directories, the 3.20 flow) are this port's.
+//
+//   Q2Data.loadDemo(cfg, hooks, progress)       the demo archive of config.js (data.demo): from the browser's copy, or
+//                                               downloaded (progress), checked (size, SHA-256) and extracted
+//   Q2Data.addFiles(items, hooks, progress)     the player's own files; items come from collect()
+//   Q2Data.addPoint320(bytes, cfg, hooks, progress)  the 3.20 .exe the player dropped (never downloaded by the page)
+//   Q2Data.install(FS, dataDir, progress)       writes everything kept into the game's data directory
+//   Q2Data.list(), Q2Data.forgetAll(), Q2Data.askPersistent(), Q2Data.sha256(bytes), Q2Data.zip, Q2Data.errors
+//
+// A failure is a DataError with `kind` (http, network, truncated, size, corrupt, nozip, nopak0, wrongfile, quota, storage,
+// cancelled) and a message in plain words, which the page shows as it is.
+//
+// The cache is an IndexedDB database of its own, "yq2-data" (not the game's home folder, which is IDBFS): store "files",
+// one record per file, key = its path below the data directory (baseq2/pak0.pak): { key, bytes (ArrayBuffer), size,
+// sha256 (of pak files), source: 'demo' | 'upload' | 'point320', storedAt }; store "meta": { key: 'demo', value:
+// the signature of the demo archive the files came from }.
+(function () {
+  'use strict';
+
+  var DB_NAME = 'yq2-data';
+  var PAKS = window.Q2_PAKS || [];
+  var GAME_DIRS = window.Q2_GAME_DIRS || { baseq2: 'Quake II' };
+  var P320 = window.Q2_POINT320 || { paks: [] };
+
+  function DataError(kind, message, extra) {
+    var e = new Error(message);
+    e.name = 'DataError';
+    e.kind = kind;
+    if (extra) { Object.keys(extra).forEach(function (k) { e[k] = extra[k]; }); }
+    return e;
+  }
+  function mb(n) { return (n / 1048576).toFixed(n < 10485760 ? 2 : 1) + ' MB'; }
+  function fmt(n) { return Number(n).toLocaleString('en-US'); }
+  function describe(e) { return (e && (e.message || e.name)) ? (e.message || e.name) : String(e); }
+  function noop() {}
+
+  // ---- SHA-256 -----------------------------------------------------------------------------------------
+  // crypto.subtle exists only in a secure context (https, localhost); over plain http from a LAN address there is none,
+  // so there is a JavaScript version too (adapted from doomlegacy-browser web/data.js).
+  var K = new Int32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]);
+  function compress(h, w, buf, off) {
+    var i, a, b, c, d, e, f, g, hh, t1, t2, x, y;
+    for (i = 0; i < 16; i++, off += 4) { w[i] = (buf[off] << 24) | (buf[off + 1] << 16) | (buf[off + 2] << 8) | buf[off + 3]; }
+    for (; i < 64; i++) {
+      x = w[i - 15]; y = w[i - 2];
+      w[i] = (w[i - 16] + (((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3)) + w[i - 7] +
+              (((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10))) | 0;
+    }
+    a = h[0]; b = h[1]; c = h[2]; d = h[3]; e = h[4]; f = h[5]; g = h[6]; hh = h[7];
+    for (i = 0; i < 64; i++) {
+      t1 = (hh + (((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))) + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0;
+      t2 = ((((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      hh = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    h[0] = (h[0] + a) | 0; h[1] = (h[1] + b) | 0; h[2] = (h[2] + c) | 0; h[3] = (h[3] + d) | 0;
+    h[4] = (h[4] + e) | 0; h[5] = (h[5] + f) | 0; h[6] = (h[6] + g) | 0; h[7] = (h[7] + hh) | 0;
+  }
+  function sha256js(bytes) {
+    var h = new Int32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+    var w = new Int32Array(64);
+    var n = bytes.length, full = n - (n % 64), i;
+    for (i = 0; i < full; i += 64) { compress(h, w, bytes, i); }
+    var tail = new Uint8Array(n - full + 9 <= 64 ? 64 : 128);
+    tail.set(bytes.subarray(full));
+    tail[n - full] = 0x80;
+    var end = tail.length;
+    var lo = (n << 3) >>> 0, hi = Math.floor(n / 536870912);       // the length in bits, 64 bits
+    tail[end - 8] = (hi >>> 24) & 255; tail[end - 7] = (hi >>> 16) & 255; tail[end - 6] = (hi >>> 8) & 255; tail[end - 5] = hi & 255;
+    tail[end - 4] = (lo >>> 24) & 255; tail[end - 3] = (lo >>> 16) & 255; tail[end - 2] = (lo >>> 8) & 255; tail[end - 1] = lo & 255;
+    for (i = 0; i < end; i += 64) { compress(h, w, tail, i); }
+    var out = '';
+    for (i = 0; i < 8; i++) { out += ('00000000' + (h[i] >>> 0).toString(16)).slice(-8); }
+    return out;
+  }
+  function toHex(buf) {
+    var b = new Uint8Array(buf), s = '';
+    for (var i = 0; i < b.length; i++) { s += (b[i] < 16 ? '0' : '') + b[i].toString(16); }
+    return s;
+  }
+  // Resolves the SHA-256 as 64 lower case hex digits.
+  function sha256(bytes, forceJs) {
+    if (!forceJs && window.crypto && crypto.subtle && crypto.subtle.digest) {
+      return crypto.subtle.digest('SHA-256', bytes).then(toHex);
+    }
+    return new Promise(function (resolve) { setTimeout(function () { resolve(sha256js(bytes)); }, 0); });
+  }
+
+  var CRC_TABLE = (function () {
+    var t = new Uint32Array(256);
+    for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) { c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1); } t[n] = c >>> 0; }
+    return t;
+  })();
+  function crc32(bytes) {
+    var c = 0xffffffff;
+    for (var i = 0; i < bytes.length; i++) { c = CRC_TABLE[(c ^ bytes[i]) & 255] ^ (c >>> 8); }
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  // ---- Zip (the demo and the 3.20 .exe are self-extracting zip archives) --------------------------------------
+  // A zip's central directory is at its end, found from the end record; a self-extracting archive has a program in
+  // front, so offsets are corrected by where the directory really is.
+
+  function u16(dv, o) { return dv.getUint16(o, true); }
+  function u32(dv, o) { return dv.getUint32(o, true); }
+  function ascii(bytes, at, len) { var s = ''; for (var i = 0; i < len; i++) { s += String.fromCharCode(bytes[at + i]); } return s; }
+
+  // The entries of a zip held in bytes: [{ name, method, csize, usize, crc, offset }] (directories left out), or throws a
+  // DataError 'nozip'.
+  function zipEntries(bytes, what) {
+    var dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    var size = bytes.length, e = -1;
+    for (var i = size - 22; i >= Math.max(0, size - 65557); i--) { if (u32(dv, i) === 0x06054b50) { e = i; break; } }
+    if (e < 0) { throw DataError('nozip', what + ' is not a zip archive (no end-of-archive record). It may be cut off.'); }
+    var count = u16(dv, e + 10), cdLen = u32(dv, e + 12), cdAt = u32(dv, e + 16);
+    if (count === 0xffff || cdAt === 0xffffffff) { throw DataError('nozip', what + ' is a zip64 archive, which this page cannot read.'); }
+    var delta = e - cdLen - cdAt;                      // the program in front of a self-extracting archive
+    if (delta < 0 || e - cdLen < 0) { throw DataError('nozip', what + ' is damaged: its directory does not lie inside the file. It may be cut off.'); }
+    var at = e - cdLen, out = [];
+    for (var n = 0; n < count; n++) {
+      if (at + 46 > e || u32(dv, at) !== 0x02014b50) { throw DataError('nozip', what + ' is damaged: its directory is cut off.'); }
+      var nameLen = u16(dv, at + 28), more = u16(dv, at + 30) + u16(dv, at + 32);
+      var name = ascii(bytes, at + 46, nameLen).replace(/\\/g, '/');
+      if (name.charAt(name.length - 1) !== '/') {
+        out.push({ name: name, method: u16(dv, at + 10), crc: u32(dv, at + 16), csize: u32(dv, at + 20), usize: u32(dv, at + 24), offset: u32(dv, at + 42) + delta });
+      }
+      at += 46 + nameLen + more;
+    }
+    return out;
+  }
+  function inflateRaw(data) {
+    if (typeof DecompressionStream !== 'function') {
+      return Promise.reject(DataError('nozip', 'This browser cannot unpack zip files (no DecompressionStream). Use a current Chrome, Edge, Firefox or Safari.'));
+    }
+    var reader = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+    var chunks = [], got = 0;
+    return (function pump() {
+      return reader.read().then(function (r) {
+        if (r.done) { return; }
+        chunks.push(r.value); got += r.value.length;
+        return pump();
+      });
+    })().then(function () {
+      var out = new Uint8Array(got), at = 0;
+      chunks.forEach(function (c) { out.set(c, at); at += c.length; });
+      return out;
+    });
+  }
+  // The bytes of one entry, checked against the size and CRC-32 the directory gives.
+  function extract(bytes, en, what) {
+    var dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    var o = en.offset;
+    if (o < 0 || o + 30 > bytes.length || u32(dv, o) !== 0x04034b50) { return Promise.reject(DataError('corrupt', what + ': ' + en.name + ' is damaged (its place in the archive is wrong).')); }
+    var at = o + 30 + u16(dv, o + 26) + u16(dv, o + 28);
+    if (at + en.csize > bytes.length) { return Promise.reject(DataError('truncated', what + ': ' + en.name + ' is cut off.')); }
+    var raw = bytes.subarray(at, at + en.csize);
+    var got = en.method === 0 ? Promise.resolve(raw) : en.method === 8 ? inflateRaw(raw) :
+      Promise.reject(DataError('nozip', what + ': ' + en.name + ' is packed in a way this page cannot read (method ' + en.method + ').'));
+    return got.then(function (out) {
+      if (out.length !== en.usize) { throw DataError('corrupt', what + ': ' + en.name + ' unpacked to ' + fmt(out.length) + ' bytes, not the ' + fmt(en.usize) + ' it should have.'); }
+      if (crc32(out) !== en.crc) { throw DataError('corrupt', what + ': ' + en.name + ' is damaged (its checksum is wrong).'); }
+      return out;
+    }, function (e) {
+      if (e && e.name === 'DataError') { throw e; }
+      throw DataError('corrupt', what + ': ' + en.name + ' is damaged and cannot be unpacked (' + describe(e) + ').');
+    });
+  }
+
+  // ---- Paks ------------------------------------------------------------------------------------------------
+
+  // Looks at a .pak: "PACK", the directory's offset and length, 64 bytes an entry (src/common/header/files.h). Returns
+  // { ok: true, files, names (lower case) } or { ok: false, why }.
+  function inspectPak(b) {
+    var size = b.length;
+    if (size < 12) { return { ok: false, why: 'it is only ' + fmt(size) + ' bytes long' }; }
+    if (ascii(b, 0, 4) !== 'PACK') { return { ok: false, why: 'it does not start with "PACK", so it is not a Quake II pak file' }; }
+    var dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    var at = dv.getInt32(4, true), len = dv.getInt32(8, true);
+    if (at < 12 || len <= 0 || len % 64 || at + len > size) {
+      return { ok: false, why: 'its directory (at byte ' + fmt(at) + ', ' + fmt(len) + ' bytes) does not lie inside the file, so the file is cut off or damaged' };
+    }
+    var names = {}, n = len / 64;
+    for (var i = 0; i < n; i++) {
+      var o = at + i * 64, pos = dv.getInt32(o + 56, true), flen = dv.getInt32(o + 60, true);
+      if (pos < 12 || flen < 0 || pos + flen > size) { return { ok: false, why: 'file ' + (i + 1) + ' of its ' + fmt(n) + ' lies outside the pak, so it is cut off or damaged' }; }
+      var s = '';
+      for (var k = 0; k < 56 && b[o + k]; k++) { s += String.fromCharCode(b[o + k]); }
+      names[s.toLowerCase()] = 1;
+    }
+    return { ok: true, files: n, names: names };
+  }
+
+  function known(size, sha) {
+    for (var i = 0; i < PAKS.length; i++) { if (PAKS[i].sha256 && PAKS[i].sha256 === sha && PAKS[i].size === size) { return PAKS[i]; } }
+    return null;
+  }
+
+  // ---- The store: IndexedDB, or memory when the browser has none ---------------------------------------------
+
+  // Private windows of some browsers and blocked site data make IndexedDB fail: then the files live in this page only
+  // (Q2Data.volatile is true; the page says they will not be kept).
+  var storePromise = null;
+  var volatileStore = false;
+  function memoryStore() {
+    var files = {}, meta = {};
+    return {
+      volatile: true,
+      get: function (k) { return Promise.resolve(files[k]); },
+      put: function (rec) { files[rec.key] = rec; return Promise.resolve(); },
+      list: function () { return Promise.resolve(Object.keys(files).map(function (k) { return { path: k, size: files[k].size, source: files[k].source, storedAt: files[k].storedAt }; })); },
+      getMeta: function (k) { return Promise.resolve(meta[k]); },
+      putMeta: function (k, v) { meta[k] = { key: k, value: v }; return Promise.resolve(); },
+      clear: function () { files = {}; meta = {}; return Promise.resolve(); }
+    };
+  }
+  function run(db, store, mode, fn) {
+    return new Promise(function (resolve, reject) {
+      var tx, req, result;
+      try {
+        tx = db.transaction(store, mode);
+        req = fn(tx.objectStore(store));
+        if (req) { req.onsuccess = function () { result = req.result; }; }
+      } catch (e) { reject(e); return; }
+      tx.oncomplete = function () { resolve(result); };
+      tx.onerror = function () { reject(tx.error || (req && req.error) || new Error('database error')); };
+      tx.onabort = function () { reject(tx.error || new Error('database transaction aborted')); };
+    });
+  }
+  function idbStore(db) {
+    return {
+      volatile: false,
+      get: function (k) { return run(db, 'files', 'readonly', function (s) { return s.get(k); }); },
+      put: function (rec) { return run(db, 'files', 'readwrite', function (s) { return s.put(rec); }); },
+      list: function () {
+        return new Promise(function (resolve, reject) {
+          var out = [], tx = db.transaction('files', 'readonly'), req = tx.objectStore('files').openCursor();
+          req.onsuccess = function () {
+            var c = req.result;
+            if (c) { out.push({ path: c.value.key, size: c.value.size, source: c.value.source, storedAt: c.value.storedAt }); c.continue(); }
+          };
+          tx.oncomplete = function () { resolve(out); };
+          tx.onerror = tx.onabort = function () { reject(tx.error || new Error('database error')); };
+        });
+      },
+      getMeta: function (k) { return run(db, 'meta', 'readonly', function (s) { return s.get(k); }); },
+      putMeta: function (k, v) { return run(db, 'meta', 'readwrite', function (s) { return s.put({ key: k, value: v }); }); },
+      clear: function () {
+        return run(db, 'files', 'readwrite', function (s) { return s.clear(); }).then(function () { return run(db, 'meta', 'readwrite', function (s) { return s.clear(); }); });
+      }
+    };
+  }
+  function openStore(hooks) {
+    if (storePromise) { return storePromise; }
+    storePromise = new Promise(function (resolve) {
+      var req;
+      function fallback(why) { console.warn('IndexedDB is not usable, game data is kept in memory only:', why); volatileStore = true; resolve(memoryStore()); }
+      try {
+        if (hooks && hooks.idb === 'off') { throw new Error('IndexedDB is switched off (test)'); }
+        if (!window.indexedDB) { throw new Error('IndexedDB is not available'); }
+        req = window.indexedDB.open(DB_NAME, 1);
+      } catch (e) { fallback(describe(e)); return; }
+      req.onupgradeneeded = function () {
+        var db = req.result;
+        db.createObjectStore('files', { keyPath: 'key' });
+        db.createObjectStore('meta', { keyPath: 'key' });
+      };
+      req.onsuccess = function () { var db = req.result; db.onversionchange = function () { db.close(); storePromise = null; }; resolve(idbStore(db)); };
+      req.onerror = function () { fallback(describe(req.error)); };
+      req.onblocked = function () { fallback('the database is blocked by another tab'); };
+    });
+    return storePromise;
+  }
+  function isQuota(e) { return !!e && (e.name === 'QuotaExceededError' || /quota|storage.*full|no space/i.test(describe(e))); }
+
+  function spaceNote() {
+    if (!navigator.storage || !navigator.storage.estimate) { return Promise.resolve(''); }
+    return navigator.storage.estimate().then(function (s) {
+      return s && s.quota ? ' The browser lets this site keep ' + mb(s.quota) + ' and ' + mb(s.usage || 0) + ' of it is used.' : '';
+    }, function () { return ''; });
+  }
+  function storageError(e, what) {
+    if (isQuota(e)) {
+      return spaceNote().then(function (note) {
+        return DataError('quota', 'The browser has no room to keep ' + what + '.' + note + ' Free some space (or use "Forget my game data"), or allow this site to store more, and try again.');
+      });
+    }
+    return Promise.resolve(DataError('storage', 'The browser would not keep ' + what + ' (' + describe(e) + '). The game can still be played this time; the files will have to be added again on the next visit.'));
+  }
+
+  function putRecord(path, bytes, source, hooks, extra) {
+    return openStore(hooks).then(function (st) {
+      // Test hook (?test=1&idb=quota): fail the way a full disk does. tests/web/data.js also fills the quota for real.
+      if (hooks && hooks.idb === 'quota' && bytes.length > 100000) { return Promise.reject(new DOMException('simulated: the browser has no space left for this site', 'QuotaExceededError')); }
+      var buf = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer;
+      return st.put(Object.assign({ key: path, bytes: buf, size: bytes.length, source: source, storedAt: Date.now() }, extra || {}));
+    });
+  }
+  function getRecord(path, hooks) { return openStore(hooks).then(function (st) { return st.get(path); }); }
+  function getMeta(key, hooks) { return openStore(hooks).then(function (st) { return st.getMeta(key); }); }
+  function putMeta(key, value, hooks) { return openStore(hooks).then(function (st) { return st.putMeta(key, value); }); }
+
+  // What is kept: [{ path, size, source, storedAt }] sorted by path.
+  function list(hooks) {
+    return openStore(hooks).then(function (st) { return st.list(); }).then(function (out) {
+      return out.sort(function (a, b) { return a.path < b.path ? -1 : 1; });
+    });
+  }
+  function forgetAll(hooks) {
+    written = {};
+    return openStore(hooks).then(function (st) { return st.clear(); });
+  }
+  function askPersistent() {
+    if (!navigator.storage || !navigator.storage.persist) { return Promise.resolve(false); }
+    return navigator.storage.persist().then(function (g) { return !!g; }, function () { return false; });
+  }
+
+  // ---- The demo --------------------------------------------------------------------------------------------
+
+  function fetchBytes(url, progress, what) {
+    return fetch(url, { cache: 'no-store' }).then(function (resp) {
+      if (!resp.ok) { throw DataError('http', what + ' could not be downloaded: ' + url + ' answered ' + resp.status + (resp.statusText ? ' ' + resp.statusText : '') + '.', { status: resp.status }); }
+      var total = +resp.headers.get('content-length') || 0;
+      if (!resp.body || !resp.body.getReader) { return resp.arrayBuffer().then(function (b) { return new Uint8Array(b); }); }
+      var reader = resp.body.getReader(), chunks = [], got = 0;
+      function pump() {
+        return reader.read().then(function (r) {
+          if (r.done) { return; }
+          chunks.push(r.value); got += r.value.length;
+          progress({ phase: 'download', done: got, total: total, text: what + ': ' + mb(got) + (total ? ' of ' + mb(total) : '') });
+          return pump();
+        });
+      }
+      return pump().then(function () {
+        if (total && got !== total) { throw DataError('truncated', what + ' stopped arriving: ' + fmt(got) + ' of ' + fmt(total) + ' bytes came. Check the connection and try again.'); }
+        var out = new Uint8Array(got), at = 0;
+        chunks.forEach(function (c) { out.set(c, at); at += c.length; });
+        return out;
+      });
+    }, function (e) {
+      if (e && e.name === 'DataError') { throw e; }
+      throw DataError('network', what + ' could not be downloaded (' + describe(e) + '). Check the connection and try again.');
+    }).catch(function (e) {
+      if (e && e.name === 'DataError') { throw e; }
+      throw DataError('network', what + ' stopped arriving (' + describe(e) + '). Check the connection and try again.');
+    });
+  }
+
+  // Checks bytes against a declared { size, sha256 }: the size first (a short file is cut off), then the SHA-256.
+  function checkDeclared(bytes, declared, what) {
+    var size = bytes.length;
+    if (declared.size && size < declared.size) {
+      return Promise.reject(DataError('truncated', what + ' is incomplete: only ' + fmt(size) + ' of the ' + fmt(declared.size) + ' bytes it should have. The download looks cut off.', { size: size }));
+    }
+    if (declared.size && size !== declared.size) {
+      return Promise.reject(DataError('size', what + ' is not the file this page expects: it is ' + fmt(size) + ' bytes, and should be ' + fmt(declared.size) + '.', { size: size }));
+    }
+    return sha256(bytes).then(function (hex) {
+      if (declared.sha256 && hex !== String(declared.sha256).toLowerCase()) {
+        throw DataError('corrupt', what + ' is damaged, or is not the file this page expects: its SHA-256 is ' + hex + ', not ' + String(declared.sha256).toLowerCase() + '.', { size: size, sha256: hex });
+      }
+      return hex;
+    });
+  }
+
+  function demoSignature(d) { return [d.url, d.size, String(d.sha256 || '').toLowerCase()].join('|'); }
+  var DEMO_ROOT = /^(?:[^/]+\/)*?(?:Install\/Data\/)?(baseq2\/(?:pak0\.pak|players\/.+))$/i;
+
+  // The kept copy of the demo is good if baseq2/pak0.pak and license.txt are there, from this archive (same url, size, hash).
+  function demoCached(d, hooks) {
+    return getMeta('demo', hooks).then(function (m) {
+      if (!m || m.value !== demoSignature(d)) { return false; }
+      return Promise.all([getRecord('baseq2/pak0.pak', hooks), getRecord('license.txt', hooks)]).then(function (r) {
+        return !!(r[0] && r[0].source === 'demo' && r[1]);
+      });
+    });
+  }
+
+  // cfg: config.js's data.demo { url, size, sha256 }. Resolves { fromCache, files } or rejects with a DataError.
+  function loadDemo(cfg, hooks, progress) {
+    progress = progress || noop;
+    var what = 'The Quake II demo';
+    return getRecord('baseq2/pak0.pak', hooks).then(function (own) {
+      // the player's own pak0.pak (an upload) stays: the demo is not fetched over it
+      if (own && own.source !== 'demo') { return { fromCache: true, own: true }; }
+      return demoCached(cfg, hooks).then(function (ok) { return ok ? { fromCache: true } : fetchDemo(); });
+    });
+    function fetchDemo() {
+      return fetchBytes(cfg.url, progress, what).then(function (archive) { return fromArchive(archive, cfg, hooks, progress); });
+    }
+  }
+
+  // The demo archive's bytes (downloaded, or the player's copy of q2-314-demo-x86.exe dropped on the page): checked against
+  // cfg { size, sha256 }, read, and its pak0.pak, players/ and license.txt kept.
+  function fromArchive(archive, cfg, hooks, progress) {
+    var what = 'The Quake II demo';
+    progress = progress || noop;
+    return Promise.resolve().then(function () {
+      progress({ phase: 'check', text: 'Checking the demo...' });
+      return checkDeclared(archive, cfg, what);
+    }).then(function () {
+      progress({ phase: 'unpack', text: 'Unpacking the demo...' });
+      var entries = zipEntries(archive, what), todo = [];
+      entries.forEach(function (en) {
+        var m = DEMO_ROOT.exec(en.name);
+        if (m) { todo.push({ en: en, path: m[1].toLowerCase() }); }
+        else if (/^license\.txt$/i.test(en.name)) { todo.push({ en: en, path: 'license.txt' }); }
+      });
+      if (!todo.some(function (t) { return t.path === 'baseq2/pak0.pak'; })) { throw DataError('nozip', what + ' has no baseq2/pak0.pak in it: this is not the demo archive.'); }
+      return todo.reduce(function (p, t, i) {
+        return p.then(function () {
+          progress({ phase: 'unpack', done: i, total: todo.length, text: 'Unpacking the demo: ' + t.path });
+          return extract(archive, t.en, what).then(function (bytes) {
+            if (t.path === 'baseq2/pak0.pak') {
+              var chk = inspectPak(bytes);
+              if (!chk.ok) { throw DataError('corrupt', what + ' has a damaged baseq2/pak0.pak: ' + chk.why + '.'); }
+            }
+            return putRecord(t.path, bytes, 'demo', hooks).catch(function (e) {
+              return storageError(e, 'the Quake II demo').then(function (err) { throw err; });
+            });
+          });
+        });
+      }, Promise.resolve()).then(function () { return putMeta('demo', demoSignature(cfg), hooks); }).then(function () { return { fromCache: false }; });
+    });
+  }
+
+  // ---- The player's own files ------------------------------------------------------------------------------
+
+  var GAME_SUB = { players: 1, video: 1, music: 1 };
+  var PAK_EXT = /\.(pak|pk3|pkz|pk2)$/i;
+
+  // Where a file of the player's goes, from its path in the folder or zip it came from: { path } or { skip: why }.
+  // A game directory in the path (baseq2, ctf, xatrix, rogue) says which game; without one the file is baseq2's.
+  // Only paks, players/, video/ and music/ are kept: the game's own program files, maps.lst and so on are not needed.
+  function targetFor(rel) {
+    var parts = String(rel).replace(/\\/g, '/').split('/').filter(Boolean).map(function (p) { return p.toLowerCase(); });
+    if (!parts.length || parts.some(function (p) { return p === '..' || p === '.'; })) { return { skip: 'a bad path' }; }
+    var gi = -1;
+    for (var i = 0; i < parts.length - 1; i++) { if (GAME_DIRS[parts[i]]) { gi = i; break; } }
+    var dir = gi >= 0 ? parts[gi] : '', rest = gi >= 0 ? parts.slice(gi + 1) : parts;
+    if (gi < 0 && PAK_EXT.test(parts[parts.length - 1])) { rest = [parts[parts.length - 1]]; }    // a folder of any name holding paks
+    if (rest.length === 1) {
+      if (PAK_EXT.test(rest[0])) { return { dir: dir, path: (dir || '') + '/' + rest[0], pak: true }; }
+      return { skip: 'not Quake II data' };
+    }
+    var si = -1;
+    for (var k = 0; k < rest.length - 1; k++) { if (GAME_SUB[rest[k]]) { si = k; break; } }
+    if (si >= 0 && (gi >= 0 || si <= 1)) {
+      var sub = rest.slice(si);
+      if (sub[0] === 'music' && !/\.(ogg|wav)$/i.test(sub[sub.length - 1])) { return { skip: 'not music' }; }
+      if (sub.some(function (p) { return !/^[a-z0-9_.+ -]+$/.test(p); })) { return { skip: 'a name the game cannot use' }; }
+      return { dir: dir, path: (dir || '') + '/' + sub.join('/'), pak: false };
+    }
+    return { skip: 'not Quake II data' };
+  }
+
+  // Items for addFiles: { rel (the path inside what was picked), size, read() -> Promise of Uint8Array }.
+  // Turns a FileList (a folder pick has webkitRelativePath, plain files not) into items. A .zip is opened: its entries
+  // become items. Returns Promise of { items, exes } (an .exe is the 3.20 point release, or the demo's installer).
+  function collect(files, hooks, exeSizes) {
+    var items = [], exes = [], chain = Promise.resolve();
+    Array.prototype.forEach.call(files, function (f) {
+      var rel = f.webkitRelativePath || f._rel || f.name;
+      // an .exe picked by itself is the 3.20 point release or the demo's installer; one found in a folder (quake2.exe) is
+      // only a program, unless it is exactly the size of one of those
+      if (/\.exe$/i.test(f.name) && (rel.indexOf('/') < 0 || (exeSizes || []).indexOf(f.size) >= 0)) { exes.push(f); return; }
+      if (/\.zip$/i.test(f.name)) {
+        chain = chain.then(function () {
+          return f.arrayBuffer().then(function (ab) {
+            var bytes = new Uint8Array(ab), entries = zipEntries(bytes, f.name);
+            entries.forEach(function (en) {
+              items.push({ rel: en.name, size: en.usize, zip: f.name, read: function () { return extract(bytes, en, f.name); } });
+            });
+          });
+        });
+        return;
+      }
+      items.push({ rel: rel, size: f.size, read: function () { return f.arrayBuffer().then(function (b) { return new Uint8Array(b); }); } });
+    });
+    return chain.then(function () { return { items: items, exes: exes }; });
+  }
+
+  // Walks the entries of a drop (folders included): a FileList-like array of Files with _rel set.
+  function filesOfDrop(dt) {
+    var out = [];
+    function walk(entry, prefix) {
+      return new Promise(function (resolve) {
+        if (entry.isFile) {
+          entry.file(function (f) { f._rel = prefix + f.name; out.push(f); resolve(); }, function () { resolve(); });
+        } else if (entry.isDirectory) {
+          var reader = entry.createReader(), all = [];
+          (function more() {
+            reader.readEntries(function (batch) {
+              if (!batch.length) { Promise.all(all.map(function (e) { return walk(e, prefix + entry.name + '/'); })).then(resolve); return; }
+              all = all.concat(Array.prototype.slice.call(batch)); more();
+            }, function () { resolve(); });
+          })();
+        } else { resolve(); }
+      });
+    }
+    var items = dt.items ? Array.prototype.slice.call(dt.items) : [];
+    var entries = items.map(function (it) { return it.webkitGetAsEntry ? it.webkitGetAsEntry() : null; }).filter(Boolean);
+    if (!entries.length) { return Promise.resolve(Array.prototype.slice.call(dt.files || [])); }
+    return Promise.all(entries.map(function (e) { return walk(e, ''); })).then(function () { return out; });
+  }
+
+  function pakGame(dir) { return GAME_DIRS[dir] || dir; }
+  function nameList(a, max) { return a.slice(0, max || 3).join(', ') + (a.length > (max || 3) ? ' and ' + (a.length - (max || 3)) + ' more' : ''); }
+
+  // Stores what in items is Quake II data. Resolves { stored: [{ path, size, what }], skipped (count), problems: [text] } or
+  // rejects with a DataError (nothing stored for nopak0 / wrongfile).
+  function addFiles(items, hooks, progress) {
+    progress = progress || noop;
+    var plan = [], skipped = 0, skippedNames = [], problems = [];
+    items.forEach(function (it) {
+      var t = targetFor(it.rel);
+      if (t.skip) { skipped++; if (skippedNames.length < 4) { skippedNames.push(it.rel.split('/').pop()); } return; }
+      plan.push({ it: it, t: t });
+    });
+    // pak0 first, so that a full disk leaves the most useful file
+    plan.sort(function (a, b) { return (/\/pak0\./.test(b.t.path) ? 1 : 0) - (/\/pak0\./.test(a.t.path) ? 1 : 0); });
+    if (!plan.length) {
+      return Promise.reject(DataError('wrongfile', 'None of these ' + (items.length === 1 ? 'is' : items.length + ' files is') + ' Quake II data' +
+        (skippedNames.length ? ' (' + nameList(skippedNames) + ')' : '') + '. Pick the Quake II folder (or its baseq2 folder), the .pak files (pak0.pak is the one the game needs), or a .zip that holds them.'));
+    }
+    var stored = [];
+        var seq = plan.reduce(function (p, step, i) {
+      return p.then(function () {
+        var it = step.it, t = step.t;
+        progress({ phase: 'store', done: i, total: plan.length, text: 'Reading ' + t.path + ' (' + (i + 1) + ' of ' + plan.length + ')...' });
+        return it.read().then(function (bytes) {
+          var path = t.path, kind = 'file';
+          var next = Promise.resolve();
+          if (t.pak && /\.pak$/i.test(path)) {
+            var chk = inspectPak(bytes);
+            if (!chk.ok) { problems.push(it.rel.split('/').pop() + ' is not a usable Quake II pak: ' + chk.why + '.'); return; }
+            next = sha256(bytes).then(function (hex) {
+              var k = known(bytes.length, hex);
+              if (k) { path = k.path; kind = k.game; }
+              else if (!t.dir) {
+                // a bare pak: the game it belongs to, from what is in it
+                path = (chk.names['maps/q2ctf1.bsp'] ? 'ctf' : 'baseq2') + '/' + path.replace(/^\//, '');
+                kind = 'a Quake II pak (not in this page\'s table of known files)';
+              } else { kind = 'a pak in ' + pakGame(t.dir) + '\'s folder (not in this page\'s table of known files)'; }
+              return hex;
+            });
+          } else if (t.pak) {
+            // .pk3 / .pkz / .pk2: a zip
+            try { zipEntries(bytes, it.rel.split('/').pop()); } catch (e) { problems.push(it.rel.split('/').pop() + ' is not a usable pk3 file (a zip archive): it may be cut off or damaged.'); return; }
+            if (!t.dir) { path = 'baseq2/' + path.replace(/^\//, ''); }
+          } else if (!t.dir) { path = 'baseq2/' + path.replace(/^\//, ''); }
+          return next.then(function (hex) {
+            // lower case names: the game's data directory is case-sensitive, and installs differ in case
+            path = path.replace(/^\/+/, '').toLowerCase();
+            return putRecord(path, bytes, 'upload', hooks, hex ? { sha256: hex } : null).then(function () {
+              stored.push({ path: path, size: bytes.length, what: kind });
+            }, function (e) {
+              return storageError(e, 'these files (' + it.rel.split('/').pop() + ' needs ' + mb(bytes.length) + ')').then(function (err) { err.stored = stored.slice(); throw err; });
+            });
+          });
+        });
+      });
+    }, Promise.resolve());
+    return seq.then(function () {
+      if (!stored.length) { throw DataError('wrongfile', problems.join(' ') || 'No usable Quake II files were found.'); }
+      return Promise.all([getRecord('baseq2/pak0.pak', hooks)]).then(function (r) {
+        if (!r[0]) {
+          throw DataError('nopak0', 'No pak0.pak was found. Quake II cannot start without it: it is in the baseq2 folder of the game (or of the demo). ' +
+            'Pick the whole Quake II folder, or the baseq2 folder, or add pak0.pak itself.' + (stored.length ? ' (The other files you picked were kept.)' : ''), { stored: stored });
+        }
+        return { stored: stored, skipped: skipped, problems: problems };
+      });
+    });
+  }
+
+  // ---- The 3.20 point release ------------------------------------------------------------------------------
+
+  // bytes: the whole .exe the player dropped. cfg: config.js's point320 { size, sha256 } (a test page may hand others,
+  // page.js). The whole file is checked first (size, SHA-256), then the zip is read for pak1.pak, pak2.pak and ctf/pak0.pak
+  // only, each checked against the size in Q2_POINT320 and the archive's CRC-32.
+  function addPoint320(bytes, cfg, hooks, progress) {
+    progress = progress || noop;
+    var what = 'This file';
+    var paks = cfg.paks || P320.paks;
+    return getRecord('baseq2/pak0.pak', hooks).then(function (has) {
+      if (!has) { throw DataError('nopak0', 'Add Quake II\'s pak0.pak first (the demo downloads by itself; or use your own files): the 3.20 files go with it.'); }
+      progress({ phase: 'check', text: 'Checking the file...' });
+      return checkDeclared(bytes, cfg, what).catch(function (e) {
+        if (e && (e.kind === 'size' || e.kind === 'truncated' || e.kind === 'corrupt')) {
+          var m = e.kind === 'size' ? 'This is not the 3.20 point release: it is ' + fmt(bytes.length) + ' bytes, and q2-3.20-x86-full-ctf.exe is ' + fmt(cfg.size) + '.'
+            : e.kind === 'truncated' ? 'This looks like a download that stopped early: ' + fmt(bytes.length) + ' of the ' + fmt(cfg.size) + ' bytes of q2-3.20-x86-full-ctf.exe are here. Download it again.'
+            : 'This is not the 3.20 point release, or it was damaged on the way: its SHA-256 is ' + e.sha256 + ', and q2-3.20-x86-full-ctf.exe has ' + String(cfg.sha256).toLowerCase() + '. Download it again from one of the links above.';
+          throw DataError(e.kind, m, { size: e.size, sha256: e.sha256 });
+        }
+        throw e;
+      });
+    }).then(function () {
+      var entries = zipEntries(bytes, 'The 3.20 file'), todo = [];
+      paks.forEach(function (p) {
+        var en = entries.filter(function (e) { return e.name.toLowerCase() === p.entry; })[0];
+        if (!en) { throw DataError('nozip', 'The 3.20 file does not hold ' + p.entry + ', so it is not the point release this page expects.'); }
+        if (en.usize !== p.size) { throw DataError('size', 'In the 3.20 file ' + p.entry + ' is ' + fmt(en.usize) + ' bytes, not the ' + fmt(p.size) + ' it should be.'); }
+        todo.push({ en: en, p: p });
+      });
+      var stored = [];
+      return todo.reduce(function (prev, t, i) {
+        return prev.then(function () {
+          progress({ phase: 'unpack', done: i, total: todo.length, text: 'Unpacking ' + t.p.entry + '...' });
+          return extract(bytes, t.en, 'The 3.20 file').then(function (out) {
+            if (out.length !== t.p.size) { throw DataError('size', t.p.entry + ' unpacked to ' + fmt(out.length) + ' bytes, not the ' + fmt(t.p.size) + ' it should be.'); }
+            var chk = inspectPak(out);
+            if (!chk.ok) { throw DataError('corrupt', t.p.entry + ' is damaged: ' + chk.why + '.'); }
+            return sha256(out).then(function (hex) {
+              return putRecord(t.p.path, out, 'point320', hooks, { sha256: hex }).then(function () { stored.push({ path: t.p.path, size: out.length, what: 'Quake II 3.20 point release' }); },
+                function (e) { return storageError(e, 'the 3.20 files (' + t.p.entry + ' needs ' + mb(out.length) + ')').then(function (err) { err.stored = stored.slice(); throw err; }); });
+            });
+          });
+        });
+      }, Promise.resolve()).then(function () { return { stored: stored }; });
+    });
+  }
+
+  // ---- Into the game's data directory -------------------------------------------------------------------------
+
+  // Writes every kept file into FS below dataDir, one at a time (skipping what an earlier call already wrote and that has
+  // not changed since). mkdirs(path) makes the folders. Resolves the list of what is kept.
+  var written = {};
+  function install(FS, dataDir, mkdirs, hooks, progress) {
+    progress = progress || noop;
+    return list(hooks).then(function (files) {
+      return files.reduce(function (p, f, i) {
+        return p.then(function () {
+          if (written[f.path] === f.storedAt) { return; }
+          progress({ phase: 'install', done: i, total: files.length, text: 'Preparing ' + f.path + '...' });
+          return getRecord(f.path, hooks).then(function (rec) {
+            if (!rec) { return; }
+            var dest = dataDir + '/' + f.path;
+            mkdirs(dest.slice(0, dest.lastIndexOf('/')));
+            FS.writeFile(dest, new Uint8Array(rec.bytes));
+            written[f.path] = f.storedAt;
+          });
+        });
+      }, Promise.resolve()).then(function () { return files; });
+    });
+  }
+
+  window.Q2Data = {
+    loadDemo: loadDemo, addDemo: fromArchive, addFiles: addFiles, addPoint320: addPoint320, collect: collect, filesOfDrop: filesOfDrop,
+    install: install, list: list, forgetAll: forgetAll, askPersistent: askPersistent, getRecord: getRecord,
+    sha256: sha256, sha256js: sha256js, crc32: crc32, inspectPak: inspectPak, targetFor: targetFor, mb: mb, fmt: fmt,
+    zip: { entries: zipEntries, extract: extract }, isVolatile: function () { return volatileStore; }, DataError: DataError, describe: describe,
+    errorKinds: ['http', 'network', 'truncated', 'size', 'corrupt', 'nozip', 'nopak0', 'wrongfile', 'quota', 'storage', 'cancelled']
+  };
+})();

@@ -282,6 +282,7 @@ SV_GameMap_f(void)
 	{
 		SV_WriteServerFile(true);
 		SV_CopySaveGame("current", "save0");
+		Sys_SyncPersistent();
 	}
 }
 

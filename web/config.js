@@ -1,16 +1,24 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Settings of a deployed page. Adapted from doomlegacy-browser web/config.js.
+// Settings of a deployed page. Adapted from VenKamikaze/doomlegacy-browser web/config.js.
 //
 // A person hosting the game edits this file in the folder that is served (not in build-web/release, which every build
 // overwrites).
 //
-//   data        The game data the page puts into the game's data directory before the game starts.
-//               files: a list of { url, path }: url is relative to the page (or a full URL; another origin must send
-//               CORS headers), path is where the game sees the file, below its data directory (baseq2/pak0.pak).
-//               Only id Software's demo data may be offered for download (doc/browser-port/PLAN.md, D14). The
-//               download with checks, the browser cache and uploads of the player's own data come later (C7);
-//               until then each visit downloads the files again.
+//   data        The game data. demo: the Quake II demo archive, q2-314-demo-x86.exe, served UNMODIFIED from this site (put it
+//               and license.txt next to the page: scripts/fetch-demo-for-deploy.sh DIR does it, with the checks). The page
+//               downloads it with progress, checks its size and SHA-256, unpacks it in the browser and keeps baseq2/pak0.pak,
+//               the players and license.txt in the browser's IndexedDB, so a reload makes no request. url is relative to the
+//               page (a full URL only if that site sends CORS headers; a public site should serve it itself, from its own
+//               origin), license is the licence file next to it, shown to the player. Leave demo out for a site that offers
+//               uploads only. Only id Software's demo may be offered for download (doc/browser-port/PLAN.md, D14).
+//               files: a plain list of { url, path } instead of the archive, for development (nothing is checked or kept).
+//
+//   point320    Where players can get the 3.20 point release (q2-3.20-x86-full-ctf.exe: pak1, pak2 and Capture the Flag).
+//               It must NOT be hosted by this site (id's licence does not allow it). The page shows these links, the
+//               player downloads the .exe (these servers send no CORS headers, so the page cannot fetch it) and drops it on
+//               the page, which checks the whole file's size and SHA-256 and takes out only pak1.pak, pak2.pak and
+//               ctf/pak0.pak. sources: { name, url (https) } of redistributors you trust. Leave point320 out to offer none.
 //
 //   relay       The vnet relay for online play, as its WebSocket URL: wss://HOST/vnet behind TLS (the game then also
 //               tries WebTransport at https://HOST/vnet first and falls back to the WebSocket), or ws://HOST:PORT/vnet.
@@ -30,11 +38,20 @@
   'use strict';
 
   window.Q2_CONFIG = {
-    // The demo's pak (scripts/fetch-test-data.sh puts it into testdata/baseq2/pak0.pak, which
-    // scripts/serve-wasm.sh serves next to the page).
     data: {
-      files: [
-        { url: 'baseq2/pak0.pak', path: 'baseq2/pak0.pak' }
+      demo: {
+        url: 'q2-314-demo-x86.exe',
+        size: 39015499,
+        sha256: '7ace5a43983f10d6bdc9d9b6e17a1032ba6223118d389bd170df89b945a04a1e',
+        license: 'license.txt'
+      }
+    },
+    point320: {
+      size: 19267584,
+      sha256: 'f82197c8c8089202a4b3a85d8833b0c2e827a709d205c760369407c212488baa',
+      sources: [
+        { name: 'Yamagi mirror (deponie.yamagi.org)', url: 'https://deponie.yamagi.org/quake2/idstuff/q2-3.20-x86-full-ctf.exe' },
+        { name: 'Internet Archive', url: 'https://archive.org/download/q2-3.20-x86-full-ctf_202003/q2-3.20-x86-full-ctf.exe' }
       ]
     },
     relay: '',

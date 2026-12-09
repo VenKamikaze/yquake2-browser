@@ -5,16 +5,23 @@
 // the test hooks and the rule that ?test=1 acts only on a page served from this machine); parts of that follow
 // jfsw-browser's page.
 //
-// Loads quake2.js, puts the game module (baseq2/game.wasm, served next to the page) and the game data (config.js) into
-// the game's data directory /q2, keeps the config and saved games ($HOME/.yq2) in IndexedDB (IDBFS), starts the game
-// from a click (so that audio may start) and ends in a clear "the game has ended" state. Hosting and joining online
-// games (the start screen's choices, invite links, the room panel, plain words for failures) are web/lobby.js's.
+// Loads quake2.js, puts the game module (baseq2/game.wasm, served next to the page) and the game data into the game's
+// data directory /q2, keeps the config and saved games ($HOME/.yq2) in IndexedDB (IDBFS), starts the game from a click
+// (so that audio may start) and ends in a clear "the game has ended" state. The game data (web/data.js: the demo
+// archive of config.js downloaded, checked and read in the browser, kept in IndexedDB; the player's own files; the 3.20
+// point release) and the panel for it (web/dataui.js) are theirs. Hosting and joining online games (the start screen's
+// choices, invite links, the room panel, plain words for failures) are web/lobby.js's.
+// Pointer lock, Escape under it, browser keys, full screen and the audio unlock are adapted from
+// VenKamikaze/doomlegacy-browser web/page.js.
 //
 // Test hooks, only with ?test=1, and ?test=1 acts only on a page served from this machine or when config.js has
 // testMode: true:
 //   args=JSON|TEXT   game arguments after the page's own (a JSON array, or words split at spaces)
 //   files=URL[=PATH],...  fetched into /q2/PATH instead of config.js's data; PATH defaults to the URL's path
-//                    (files=/baseq2/pak0.pak goes to /q2/baseq2/pak0.pak)
+//                    (files=/baseq2/pak0.pak goes to /q2/baseq2/pak0.pak); nothing is kept in the browser then
+//   idb=off|quota    the data cache fails as a browser without IndexedDB, or one with no room, does (tests)
+//   q2Test.setPoint320({size, sha256, paks: [{entry, path, size}]})   (only on a page served from this machine, never by
+//                    testMode alone) what the 3.20 .exe is expected to be, so that a stand-in archive can be dropped
 //   persist=0        no IndexedDB: config and saved games are in memory only
 //   nolock=1         never lock the pointer (a locked pointer stalls headless Chromium)
 //   audio=dummy      SDL's dummy audio driver
@@ -29,7 +36,8 @@
 //                    hidden-tab tests, src/backends/emscripten/web.c)
 //   ticker=0         no ticker worker for hidden passes (the same); ticker=blob: only the blob: one, not ticker.js
 //   nogate=1         hidden passes without a network game too (a failure proof: a hidden single-player game runs)
-//   window.q2State   loading, ready, running, ended, error
+//   window.q2State   loading, ready, needdata (no pak0.pak yet: the data panel asks for files), running, ended, error
+//   window.q2SyncRequests  how often the game asked for its files to be written to IndexedDB (Sys_SyncPersistent)
 //   window.q2Out, q2Err  the game's output lines; window.q2Exit {code, message}; window.q2Starts
 //   window.q2Net     the network game as the game last reported it (Module.q2NetStatus) and the line shown
 //   window.q2Test    FS, pacing, pacedFrames, readFile, writeFile, listFiles, syncNow, command(text) (a console
@@ -104,6 +112,8 @@
   var statusEl = document.getElementById('status');
   var progressEl = document.getElementById('progress');
   var startBtn = document.getElementById('start');
+  var stageEl = document.getElementById('stage');
+  var fullscreenBtn = document.getElementById('fullscreen');
   var reloadBtn = document.getElementById('reload');
   var helpEl = document.getElementById('help');
   var testInfoEl = document.getElementById('testinfo');
@@ -140,9 +150,13 @@
     running = false;
     setState(isError ? 'error' : 'ended');
     overlay.hidden = false;
+    stageEl.classList.remove('running');
     progressEl.hidden = true;
     startBtn.hidden = true;
     helpEl.hidden = true;
+    fullscreenBtn.hidden = true;
+    if (document.fullscreenElement) { document.exitFullscreen().catch(function () {}); }
+    if (window.Q2DataUI) { Q2DataUI.ended(); }
     if (document.pointerLockElement) { document.exitPointerLock(); }
     if (window.Q2Lobby) { Q2Lobby.ended(); }
     showStatus(message, isError);
@@ -275,6 +289,15 @@
     if (window.Q2Lobby) { Q2Lobby.netStatus(st); }     // the room panel, the plain words (web/lobby.js)
   };
   Module.q2NetRoom = function (code) { window.q2Net.room = code; };
+  // The game wrote its config or a saved game (Sys_SyncPersistent, src/backends/emscripten/web.c): write to IndexedDB
+  // a moment from now (the game writes several files in a row). The close hook below is the safety net.
+  window.q2SyncRequests = 0;
+  Module.q2SyncPersistent = function () {
+    window.q2SyncRequests++;
+    if (!PERSIST || !syncing) { return; }
+    clearTimeout(closeTimer);
+    closeTimer = setTimeout(function () { syncNow().catch(function () {}); }, CLOSE_DELAY_MS);
+  };
   setInterval(function () { if (running && window.q2Net.status) { showNet(); } }, 500);
 
   // A trap in WebAssembly would otherwise freeze the picture. Errors from elsewhere (an extension) are logged.
@@ -355,8 +378,10 @@
   }
   function syncIfChanged() { if (persistSignature() !== lastSignature) { syncNow().catch(function () {}); } }
 
+  var syncing = false;
   function startSyncing() {
-    if (!PERSIST) { return; }
+    if (!PERSIST || syncing) { return; }
+    syncing = true;
     lastSignature = persistSignature();
     // The game writes its files with plain C file calls. Watch the closes of files opened for writing in the
     // persisted folder (config.cfg, a saved game) and write to IndexedDB a moment after the last one.
@@ -409,8 +434,10 @@
     }, function (e) { throw new Error(label + ': could not fetch ' + url + ' (' + describe(e) + ')'); });
   }
 
-  // The files to put into the data directory: config.js's, or the test hook's files=URL[=PATH],...
-  function dataFiles() {
+  // Plain files to put into the data directory: the test hook's files=URL[=PATH],... or config.js's data.files when it
+  // names no demo archive (a development setup: nothing is checked or kept). null: the demo archive and the player's
+  // own files (web/data.js).
+  function plainFiles() {
     if (TEST && params.get('files') !== null) {
       return params.get('files').split(',').filter(Boolean).map(function (item) {
         var eq = item.indexOf('=');
@@ -419,7 +446,8 @@
         return { url: url, path: path };
       });
     }
-    return (CONFIG.data && CONFIG.data.files) || [];
+    var d = CONFIG.data || {};
+    return !d.demo && d.files && d.files.length ? d.files : null;
   }
 
   // A path below the data directory: no '..', no empty parts.
@@ -427,6 +455,47 @@
     var parts = String(p).split('/').filter(Boolean);
     if (!parts.length || parts.some(function (x) { return x === '.' || x === '..'; })) { throw new Error('bad data path ' + p); }
     return DATA_DIR + '/' + parts.join('/');
+  }
+
+  var DATA_HOOKS = { idb: TEST ? (params.get('idb') || '') : '' };
+  var P320 = null;                      // a test page's own idea of the 3.20 .exe (q2Test.setPoint320)
+
+  function showProgress(p) {
+    if (p.total && p.done !== undefined) {
+      progressEl.hidden = false;
+      progressEl.value = 100 * p.done / p.total;
+    } else if (p.phase === 'download') { progressEl.hidden = false; }
+    if (p.text) { showStatus(p.text); }
+  }
+
+  // Writes everything kept in the browser into the game's data directory (a file the page keeps wins over the build's)
+  // and tells the lobby which games and maps there are.
+  function installKept() {
+    return Q2Data.install(FS, DATA_DIR, mkdirs, DATA_HOOKS, showProgress).then(function (files) {
+      if (window.Q2Lobby) { Q2Lobby.dataReady(FS, DATA_DIR); }
+      return files;
+    });
+  }
+
+  // Data in place: the start button, or (no pak0.pak) the data panel asking for files.
+  function dataIsIn(note, error) {
+    startSyncing();
+    progressEl.hidden = true;
+    var have = exists(DATA_DIR + '/baseq2/pak0.pak');
+    if (window.Q2DataUI) { Q2DataUI.refresh(); }
+    if (have) {
+      setState('ready');
+      showStatus(note || storageNote);
+      startBtn.hidden = false;
+      // the lobby may hide it again (?host or ?join on a page that can't play online)
+      if (window.Q2Lobby) { Q2Lobby.dataReady(FS, DATA_DIR); }
+      if (!startBtn.hidden) { startBtn.focus(); }
+    } else {
+      setState('needdata');
+      startBtn.hidden = true;
+      showStatus((note ? note + '\n' : '') + 'The game needs its data (pak0.pak). Use your own Quake II files below' + (CONFIG.data && CONFIG.data.demo ? ', or try the demo again.' : '.'), !!error);
+      if (window.Q2DataUI) { Q2DataUI.needData(); }
+    }
   }
 
   function prepare() {
@@ -448,26 +517,40 @@
       // The game module is part of the build, served next to the page.
       return fetchBytes('baseq2/game.wasm', 'The game module').then(function (b) { FS.writeFile(DATA_DIR + '/baseq2/game.wasm', b); });
     }).then(function () {
-      var files = dataFiles();
-      if (!files.length) { throw new Error('config.js names no game data.'); }
-      return files.reduce(function (p, f) {
-        return p.then(function () {
-          var dest = dataPath(f.path);
-          return fetchBytes(f.url, 'Game data ' + f.path).then(function (b) {
-            mkdirs(dest.slice(0, dest.lastIndexOf('/')));
-            FS.writeFile(dest, b);
+      var plain = plainFiles();
+      if (plain) {
+        return plain.reduce(function (p, f) {
+          return p.then(function () {
+            var dest = dataPath(f.path);
+            return fetchBytes(f.url, 'Game data ' + f.path).then(function (b) {
+              mkdirs(dest.slice(0, dest.lastIndexOf('/')));
+              FS.writeFile(dest, b);
+            });
           });
-        });
-      }, Promise.resolve());
-    }).then(function () {
-      startSyncing();
-      setState('ready');
-      progressEl.hidden = true;
-      showStatus(storageNote);
-      startBtn.hidden = false;
-      // the lobby may hide it again (?host or ?join on a page that can't play online)
-      if (window.Q2Lobby) { Q2Lobby.dataReady(FS, DATA_DIR); }
-      if (!startBtn.hidden) { startBtn.focus(); }
+        }, Promise.resolve()).then(function () { dataIsIn(''); });
+      }
+      var demo = CONFIG.data && CONFIG.data.demo;
+      var problem = '';
+      var step = demo ? Q2Data.loadDemo(demo, DATA_HOOKS, showProgress).catch(function (e) {
+        // no demo (not hosted, damaged, no room to keep it): the player's own files still work
+        problem = describe(e);
+        if (window.Q2DataUI) { Q2DataUI.demoFailed(e); }
+        console.warn('the demo could not be loaded:', problem);
+      }) : Promise.resolve();
+      return step.then(function () {
+        showStatus('Preparing the game data...');
+        return installKept();
+      }).then(function () { dataIsIn(problem ? 'The demo could not be loaded: ' + problem : '', !!problem); });
+    });
+  }
+
+  // For web/dataui.js: more data was added (or all forgotten): put it into the data directory, then the state follows.
+  function dataChanged() {
+    return installKept().then(function () {
+      var have = exists(DATA_DIR + '/baseq2/pak0.pak');
+      if (have && window.q2State === 'needdata') { dataIsIn(''); }
+      else if (window.Q2DataUI) { Q2DataUI.refresh(); }
+      return have;
     });
   }
 
@@ -501,6 +584,8 @@
     startBtn.hidden = true;
     overlay.hidden = true;
     helpEl.hidden = false;
+    stageEl.classList.add('running');
+    fullscreenBtn.hidden = !stageEl.requestFullscreen;
     running = true;
     window.q2Starts++;
     setState('running');
@@ -537,6 +622,10 @@
     });
     var availW = document.documentElement.clientWidth - 32;
     var availH = window.innerHeight - below - 32;
+    if (document.fullscreenElement === stageEl) {            // the game alone on the screen: all of it
+      availW = window.innerWidth;
+      availH = window.innerHeight;
+    }
     var scale = Math.max(0.25, Math.min(availW / w, availH / h));
     canvas.style.width = Math.floor(w * scale) + 'px';
     canvas.style.height = Math.floor(h * scale) + 'px';
@@ -564,21 +653,109 @@
     });
   });
 
-  // ---- The mouse --------------------------------------------------------------------------------------
+  // ---- Keys the browser would use --------------------------------------------------------------------------
+  // Adapted from VenKamikaze/doomlegacy-browser web/page.js.
+  // While the game runs, the keys it uses must not scroll or navigate the page: arrows, Tab (focus), Backspace (back, in
+  // old browsers), page keys, F1 to F10 (F1 is help in some browsers, F5 reloads and is a game key) with Alt held too
+  // (Alt+Left is "back"). F11 is the page's full screen, below. F12 (developer tools) and Ctrl+R, Ctrl+L stay the
+  // browser's; so does Ctrl+W and the rest the page cannot take. Not the keys that type text (Space, ' and /): stopping
+  // the default of their keydown would stop the keypress SDL types the console with, so those are stopped at keypress,
+  // which is where Firefox starts its quick find (' and /) and where a page scrolls on Space.
+  var GAME_KEYS = /^(Arrow(Up|Down|Left|Right)|Tab|Backspace|Page(Up|Down)|Home|End|F([1-9]|10|11))$/;
+  // SDL keeps the default of every key it handles, which would take F12 and Ctrl+R from the browser: those never reach it.
+  function browserKey(e) {
+    return e.code === 'F12' || ((e.ctrlKey || e.metaKey) && (e.code === 'KeyR' || e.code === 'KeyL'));
+  }
+  ['keydown', 'keyup', 'keypress'].forEach(function (type) {
+    window.addEventListener(type, function (e) {
+      if (!running) { return; }
+      // F11 is the page's: the game alone on the screen, or back
+      if (e.code === 'F11') {
+        e.stopImmediatePropagation(); e.preventDefault();
+        if (type === 'keydown' && !e.repeat) { toggleFullscreen(); }
+        return;
+      }
+      if (type !== 'keypress' && browserKey(e)) { e.stopImmediatePropagation(); return; }
+      if (type === 'keydown' && GAME_KEYS.test(e.code)) { e.preventDefault(); }
+      if (type === 'keypress' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); }
+    }, true);
+  });
+  var lastEscape = 0;
+  window.addEventListener('keydown', function (e) { if (e.code === 'Escape') { lastEscape = performance.now(); } }, true);
 
-  // A refused pointer lock is normal, not a crash: the browser refuses it without a recent click, and SDL drops the
-  // rejected promise. Log it quietly.
-  (function () {
-    var real = canvas.requestPointerLock;
+  // ---- Full screen ------------------------------------------------------------------------------------------
+
+  // The game alone on the screen: the stage (the picture and its overlay) in the browser's full screen, by the button
+  // under the picture or F11. Escape (the browser's) leaves it. The browser may drop the pointer lock on the way in or
+  // out; that is not an Escape for the game (see pointerlockchange), and the next click locks again.
+  var lastFullscreenChange = 0;
+  function toggleFullscreen() {
+    if (document.fullscreenElement) { document.exitFullscreen().catch(function () {}); return; }
+    if (!stageEl.requestFullscreen) { return; }
+    stageEl.requestFullscreen({ navigationUI: 'hide' }).then(function () { canvas.focus(); }, function (e) { console.warn('full screen refused:', describe(e)); });
+  }
+  fullscreenBtn.addEventListener('click', function () { toggleFullscreen(); canvas.focus(); });
+  document.addEventListener('fullscreenchange', function () {
+    lastFullscreenChange = performance.now();
+    fullscreenBtn.textContent = document.fullscreenElement ? 'Leave full screen (F11)' : 'Full screen (F11)';
+    fit();
+  });
+
+  // ---- The mouse and Escape ---------------------------------------------------------------------------------
+
+  // The game takes the mouse (pointer lock) while a level plays and uses Escape for its menu. A browser takes Escape to
+  // leave pointer lock and then does not deliver it to the page, so when the lock is lost and the game did not ask for
+  // that, give the game the Escape it would have had (adapted from doomlegacy-browser web/page.js).
+  var gameReleasedLock = false;
+  if (document.exitPointerLock) {
+    var realExit = document.exitPointerLock.bind(document);
+    document.exitPointerLock = function () { gameReleasedLock = true; return realExit(); };
+  }
+
+  // A refused pointer lock, full screen or audio resume is normal, not a crash: the browser refuses a request while the
+  // document has no focus or without a recent click, and the game's libraries drop the rejected promise. Log it once.
+  var refusalBursts = {};
+  function logRefusal(what, e) {
+    var b = refusalBursts[what] || (refusalBursts[what] = { more: 0, timer: 0 });
+    if (b.timer) { b.more++; clearTimeout(b.timer); } else { console.warn(what + ' refused:', describe(e)); }
+    b.timer = setTimeout(function () {
+      if (b.more) { console.warn(what + ' refused ' + b.more + ' more time' + (b.more === 1 ? '' : 's') + ' (the same way)'); }
+      b.more = 0; b.timer = 0;
+    }, 1000);
+  }
+  function quietRefusal(obj, name, what, skip) {
+    var real = obj[name];
     if (typeof real !== 'function') { return; }
-    canvas.requestPointerLock = function () {
-      if (NOLOCK) { return Promise.resolve(); }
+    obj[name] = function () {
+      if (skip && skip()) { return Promise.resolve(); }
       var r;
-      try { r = real.apply(this, arguments); } catch (e) { console.warn('pointer lock refused:', describe(e)); return Promise.resolve(); }
-      if (r && typeof r.then === 'function') { r.then(null, function (e) { console.warn('pointer lock refused:', describe(e)); }); }
+      try { r = real.apply(this, arguments); } catch (e) {
+        var p = Promise.reject(e);
+        p.then(null, function (x) { logRefusal(what, x); });
+        return p;
+      }
+      if (r && typeof r.then === 'function') { r.then(null, function (e) { logRefusal(what, e); }); }
       return r;
     };
-  })();
+  }
+  quietRefusal(canvas, 'requestPointerLock', 'pointer lock', function () { return NOLOCK; });
+  quietRefusal(canvas, 'requestFullscreen', 'fullscreen');
+  quietRefusal(document, 'exitFullscreen', 'leaving fullscreen');
+  if (window.AudioContext) { quietRefusal(window.AudioContext.prototype, 'resume', 'audio resume'); }
+
+  document.addEventListener('pointerlockchange', function () {
+    if (document.pointerLockElement) { gameReleasedLock = false; return; }
+    if (gameReleasedLock) { gameReleasedLock = false; return; }
+    if (!running || !document.hasFocus() || performance.now() - lastEscape < 300) { return; }
+    if (performance.now() - lastFullscreenChange < 500) { return; }   // full screen on or off, not an Escape
+    var init = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true };
+    // at the picture, where a real key press would be, so that it bubbles through the document and the window
+    canvas.dispatchEvent(new KeyboardEvent('keydown', init));
+    // held long enough for the game's next pass over its input
+    setTimeout(function () { canvas.dispatchEvent(new KeyboardEvent('keyup', init)); }, 100);
+    if (window.q2EscapesFromLock !== undefined) { window.q2EscapesFromLock++; }
+  });
+  window.q2EscapesFromLock = 0;
 
   // ---- Test hooks -------------------------------------------------------------------------------------
 
@@ -608,12 +785,19 @@
       set holdLoad(v) { Module.q2HoldLoad = v ? 1 : 0; },
       relay: NET
     };
+    // The 3.20 .exe's expected size and SHA-256 and paks, for a stand-in archive: only on a page served from this machine
+    // (never by config.js's testMode alone), and never from the address.
+    if (LOOPBACK) { window.q2Test.setPoint320 = function (p) { P320 = p; if (window.Q2DataUI) { Q2DataUI.refresh(); } }; }
   }
 
   // ---- Online games (web/lobby.js) --------------------------------------------------------------------
 
   if (window.Q2Lobby) {
     Q2Lobby.init({ relay: NET.relay, note: NET.note, start: start, started: function () { return running; }, module: Module });
+  }
+  if (window.Q2DataUI) {
+    Q2DataUI.init({ config: CONFIG, hooks: DATA_HOOKS, changed: dataChanged, running: function () { return running; }, point320: function () { return P320; },
+      online: function () { return !!NET.relay; }, persist: function () { return PERSIST; } });
   }
 
   // ---- Load the game ----------------------------------------------------------------------------------

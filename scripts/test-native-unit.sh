@@ -8,6 +8,7 @@
 #   scripts/test-native-unit.sh --plain    # only the plain build
 #   scripts/test-native-unit.sh --asan     # only the sanitizer build
 #
+# test_sha256.c checks the SHA-256 the server uses to recognise id's paks;
 # test_net_frag.c tests the fragmentation shim alone; test_frag_vnet_loopback.c
 # runs it over vnet's loopback backend with impairment (SEEDS, default
 # "1 2 3 4": one run each). Needs ext/vnet (git submodule update --init).
@@ -39,6 +40,11 @@ for mode in "${modes[@]}"; do
 		"$root/tests/net/test_net_frag.c" "$root/src/backends/generic/net_frag.c" \
 		-o "$out/test_net_frag"
 	"$out/test_net_frag"
+
+	echo "== $mode: test_sha256"
+	"$cc" "${flags[@]}" -I"$root/src/common" "$root/tests/net/test_sha256.c" "$root/src/common/sha256.c" \
+		-o "$out/test_sha256"
+	"$out/test_sha256"
 
 	echo "== $mode: test_frag_vnet_loopback"
 	# vnet is built with its own flags, as the Makefile does.

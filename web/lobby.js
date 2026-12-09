@@ -270,7 +270,7 @@
     'relay-unreachable': 'The relay cannot be reached. Check your connection and try again.',
     'relay-lost': 'The connection to the relay was lost, so the game ended.',
     'relay-other': 'The relay refused the game (it may be another version): try again later.',
-    'no-data': 'The host plays {}, and this page has no game data for it. Add its data first: nothing from a pak is sent between players.',
+    'no-data': 'The host plays {}, and this page has no game data for it. Add its data first: the paks of id Software are never sent between players.',
     'no-map': 'The host is playing the map {}, which this page\'s game data does not include.',
     'map-differs': 'The host\'s map {} is another version of the one this page has.',
     'version': 'The host has a different version of the game, so you cannot play together. Both players need the same version.',
@@ -353,7 +353,7 @@
 
   // Keys typed into the page's own controls are not the game's: SDL listens on the window and would take them (and
   // keep Tab and Backspace from the field). A capture handler on the window, added before the game's, stops them.
-  function ours(el) { return !!(el && el.closest && el.closest('#online, #room, #netrow, #overlay button, #overlay a')); }
+  function ours(el) { return !!(el && el.closest && el.closest('#online, #room, #netrow, #overlay')); }
   ['keydown', 'keyup', 'keypress'].forEach(function (type) {
     window.addEventListener(type, function (e) {
       if (!ours(e.target)) { return; }

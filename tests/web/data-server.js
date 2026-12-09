@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// A page server for the game-data tests (adapted from doomlegacy-browser tests/web/data-server.js): the build next to
+// the real web/config.js (the build's copy), the demo archive from testdata/, a log of every request, and a way to make
+// the archive's answer go wrong the way a real network does.
+//
+//   const s = await dataServer({ routes: { '/x': Buffer }, config: 'window.Q2_CONFIG = ...' });
+//   s.mode['/q2-314-demo-x86.exe'] = 'truncate' | 'short' | 'flip' | '404' | 'slow';  s.log (urls requested)
+//   s.base, s.close()
+//
+// truncate: the connection dies half way through (content-length promised more); short: a whole, shorter body (a cut-off
+// file that arrived as if complete); flip: the same size with one byte changed; 404; slow: 1 MB steps, 25 ms apart.
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const t = require('./lib.js');
+
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.txt': 'text/plain; charset=utf-8' };
+const DEMO = path.join(t.root, 'testdata', 'q2-314-demo-x86.exe');
+
+async function dataServer(opts) {
+  opts = opts || {};
+  const routes = Object.assign({}, opts.routes || {});
+  if (opts.demo !== false) {
+    routes['/q2-314-demo-x86.exe'] = fs.readFileSync(DEMO);
+    routes['/license.txt'] = fs.readFileSync(path.join(t.root, 'testdata', 'license.txt'));
+  }
+  if (opts.config !== undefined) { routes['/config.js'] = Buffer.from(opts.config); }
+  const mode = {}, log = [];
+  const server = http.createServer((req, res) => {
+    const url = decodeURIComponent(req.url.split('?')[0]);
+    log.push(url);
+    let body = routes[url];
+    if (!body) {
+      const file = path.join(t.BUILD, path.normalize(url === '/' ? '/index.html' : url));
+      if (file.startsWith(t.BUILD + path.sep) && fs.existsSync(file) && fs.statSync(file).isFile()) {
+        res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Content-Length': fs.statSync(file).size, 'Cache-Control': 'no-store' });
+        fs.createReadStream(file).pipe(res);
+        return;
+      }
+      res.writeHead(404); res.end('not found'); return;
+    }
+    const m = mode[url];
+    const type = TYPES[path.extname(url)] || 'application/octet-stream';
+    if (m === '404') { res.writeHead(404); res.end('gone'); return; }
+    if (m === 'short') { body = body.subarray(0, Math.floor(body.length * 0.6)); }
+    if (m === 'flip') { body = Buffer.from(body); body[Math.floor(body.length / 2)] ^= 0x55; }
+    res.writeHead(200, { 'Content-Type': type, 'Content-Length': body.length, 'Cache-Control': 'no-store' });
+    if (m === 'truncate') {
+      res.write(body.subarray(0, Math.floor(body.length / 2)), () => setTimeout(() => req.socket.destroy(), 50));
+      return;
+    }
+    if (m === 'slow') {
+      let at = 0;
+      const step = () => {
+        if (at >= body.length) { res.end(); return; }
+        res.write(body.subarray(at, at + 1048576)); at += 1048576;
+        setTimeout(step, 25);
+      };
+      step();
+      return;
+    }
+    res.end(body);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return {
+    server, mode, log, routes,
+    base: `http://127.0.0.1:${server.address().port}/index.html`,
+    count: (u) => log.filter((x) => x === u).length,
+    close: () => new Promise((r) => server.close(r)),
+  };
+}
+module.exports = { dataServer, DEMO };

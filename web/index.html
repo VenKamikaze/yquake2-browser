@@ -1,6 +1,6 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
-<!-- The page around the browser build. Structure adapted from doomlegacy-browser web/index.html. -->
+<!-- The page around the browser build. Structure adapted from VenKamikaze/doomlegacy-browser web/index.html; the look is this port's (page.css). -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -9,15 +9,36 @@
 <link rel="stylesheet" href="page.css">
 </head>
 <body>
+<header class="mast">
+  <svg class="mark" viewBox="0 0 64 64" width="56" height="56" aria-hidden="true" focusable="false">
+    <polygon points="32,2 58,17 58,47 32,62 6,47 6,17" fill="none" stroke="currentColor" stroke-width="3"/>
+    <polygon points="32,12 49,22 49,42 32,52 15,42 15,22" fill="currentColor" opacity=".18"/>
+    <path d="M20 24 L32 18 L44 24 M20 40 L32 46 L44 40 M32 18 V46" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+    <circle cx="32" cy="32" r="4.5" fill="currentColor"/>
+  </svg>
+  <div>
+    <h1>Yamagi Quake II</h1>
+    <p class="tag">The Quake II engine, running in this tab. Nothing to install.</p>
+  </div>
+</header>
 <main id="stage">
   <canvas id="canvas" width="640" height="480" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
   <div id="overlay">
-    <h1>Yamagi Quake II</h1>
-    <progress id="progress" max="100" value="0" hidden></progress>
-    <p id="status" role="status" aria-live="polite">Loading...</p>
-    <button id="start" type="button" hidden>Click to start</button>
-    <a id="plainlink" class="button" href="?" hidden>Play on your own instead</a>
-    <div id="online" hidden>
+    <section class="plate" id="landing" aria-label="Start">
+      <progress id="progress" max="100" value="0" hidden></progress>
+      <p id="status" role="status" aria-live="polite">Loading...</p>
+      <button id="start" class="primary" type="button" hidden>Click to start</button>
+      <a id="plainlink" class="button" href="?" hidden>Play on your own instead</a>
+      <p id="onlinemsg" hidden role="alert"></p>
+      <button id="backtogame" type="button" hidden>Back to the game</button>
+      <button id="reload" type="button" hidden>Reload the page</button>
+      <dl id="readout" hidden>
+        <div><dt>Game data</dt><dd id="ro-data"></dd></div>
+        <div><dt>Online play</dt><dd id="ro-online"></dd></div>
+        <div><dt>Saved games</dt><dd id="ro-saves"></dd></div>
+      </dl>
+    </section>
+    <div id="online" class="plate" hidden>
       <p class="onlinerow"><label>Your name <input id="playername" type="text" maxlength="15" autocomplete="off" spellcheck="false" placeholder="Player"></label></p>
       <fieldset id="hostbox">
         <legend>Host an online game</legend>
@@ -33,12 +54,51 @@
         <button id="joinbtn" type="button">Join with a code</button>
       </fieldset>
     </div>
-    <p id="onlinemsg" hidden role="alert"></p>
-    <button id="backtogame" type="button" hidden>Back to the game</button>
-    <button id="reload" type="button" hidden>Reload the page</button>
+    <details id="datapanel" class="plate">
+      <summary>Game data</summary>
+      <div class="panelbody">
+        <p id="dataintro">The page keeps the game files in this browser, so the next visit starts at once. Nothing is ever sent to a server.</p>
+        <div id="licensebox" hidden>
+          <p>The free demo is id Software's, shared unchanged under its licence:
+            <a id="licenselink" href="license.txt" target="_blank" rel="noopener">license.txt</a>
+            <button id="licensebtn" type="button" class="link" aria-expanded="false" aria-controls="licensetext">Show the licence here</button></p>
+          <pre id="licensetext" hidden tabindex="0"></pre>
+        </div>
+        <div id="datalistbox" hidden>
+          <h2>Kept in this browser</h2>
+          <ul id="datalist"></ul>
+        </div>
+        <div id="dropzone" role="group" aria-labelledby="dropheading">
+          <h2 id="dropheading">Use your own Quake II files</h2>
+          <p>Drop the Quake II folder, its <code>.pak</code> files (<code>.pk3</code> too) or a <code>.zip</code> on this page, or choose them. Quake II needs <code>pak0.pak</code> from the <code>baseq2</code> folder.</p>
+          <p class="row">
+            <button id="pickfolder" type="button">Choose a folder</button>
+            <button id="pickfiles" type="button">Choose files or a zip</button>
+          </p>
+          <input id="folderinput" type="file" webkitdirectory multiple hidden>
+          <input id="fileinput" type="file" multiple accept=".pak,.pk3,.pkz,.zip,.exe,.ogg" hidden>
+        </div>
+        <div id="point320box" hidden>
+          <h2>Capture the Flag and the 3.20 files</h2>
+          <p>These come with id's 3.20 point release (<code>q2-3.20-x86-full-ctf.exe</code>). Its licence does not let this site pass it on, so get it yourself from a source you trust, then drop the downloaded <code>.exe</code> on this page. The page unpacks only <code>pak1.pak</code>, <code>pak2.pak</code> and <code>ctf/pak0.pak</code>.</p>
+          <ul id="point320links"></ul>
+          <p id="point320facts"></p>
+        </div>
+        <progress id="dataprogress" max="100" hidden></progress>
+        <p id="datamsg" role="status" aria-live="polite" hidden></p>
+        <p id="dataerr" role="alert" hidden></p>
+        <p id="datavolatile" role="status" hidden></p>
+        <p class="row">
+          <button id="forgetbtn" type="button" class="danger" hidden>Forget my game data</button>
+        </p>
+        <p id="forgetask" role="group" hidden>Remove every game file this page keeps? The demo downloads again next time; your own files must be added again. Saved games stay.
+          <button id="forgetyes" type="button" class="danger">Yes, forget them</button>
+          <button id="forgetno" type="button">Keep them</button></p>
+      </div>
+    </details>
   </div>
 </main>
-<section id="room" hidden aria-label="Online game">
+<section id="room" class="plate" hidden aria-label="Online game">
   <p><span id="roomrole"></span> Room code <strong id="roomcode"></strong>
     <button id="copylink" type="button">Copy invite link</button> <span id="copystate" role="status"></span>
     <button id="leavebtn" type="button">Leave game</button></p>
@@ -50,11 +110,15 @@
 <div id="netrow">
   <p id="netsay" hidden role="alert"></p>
   <p id="net" role="status" aria-live="polite" hidden></p>
+  <button id="fullscreen" type="button" hidden>Full screen (F11)</button>
   <button id="onlinegame" type="button" hidden>Host or join an online game</button>
 </div>
 <p id="help" hidden>Click the picture to capture the mouse. Escape opens the menu, the key left of 1 the console.</p>
 <p id="testinfo" hidden></p>
 <script src="config.js"></script>
+<script src="gamedata.js"></script>
+<script src="data.js"></script>
+<script src="dataui.js"></script>
 <script src="lobby.js"></script>
 <script src="page.js"></script>
 </body>

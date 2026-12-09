@@ -269,12 +269,13 @@ from the player's own paks if wanted.
   Also `players/`, `video/` and `music/` (Ogg) when present. Stored in the
   page's own IndexedDB database; `navigator.storage.persist()` asked for, as
   `DL:web/data.js` `askPersistent` does. Nothing is ever uploaded to a server.
-- **Never transfer commercial data between players.** Quake II's own
-  download (`allow_download*`) may send loose files (custom maps, skins) but
-  must never send anything from a pak; C6 checks the engine's rule and
-  refuses pak content in browser builds if needed. A joiner missing the
-  host's game directory gets a plain message ("the host plays The Reckoning;
-  add its data first").
+- **Never transfer id's paks to relay players** (revised after C6, see
+  "User decisions after C2"). Quake II's own download (`allow_download*`)
+  sends loose files and files from third-party paks, but never a file that
+  comes from an id pak: one whose SHA-256 is in the engine's list, or that
+  has an id name in an id game directory. A joiner missing the host's game
+  directory gets a plain message ("the host plays The Reckoning; add its
+  data first").
 
 **D15. Relay and test-mode rules in the page** (from `DL:web/config.js`):
 `config.js` has `relay: ''` (no online play) by default; the address bar can
@@ -1538,6 +1539,51 @@ sequential is safer.
   **Tier:** standard — mostly page work against a clear reference; the
   design part should use the frontend-design guidance.
 
+- **Implementation notes (C7, as built):**
+  - **Engine (id paks only).** `src/common/sha256.c` (new, public domain);
+    `FS_LastFileFromIdPak` in `filesystem.c` with the tables `fs_id_hashes`
+    (demo pak0, 3.20 pak1, pak2, ctf pak0, with sizes) and `fs_id_names`
+    (baseq2 pak0-2, ctf/pak0, xatrix/pak0, rogue/pak0), marked EXTEND for C8.
+    A pack is hashed lazily at the first relay download request, only if
+    its size matches a table entry, and the verdict is cached per pack.
+    `SV_BeginDownload_f` uses it. `Sys_SyncPersistent()` is called after the
+    config write, savegame copy and autosave.
+  - **Page.** `web/gamedata.js` (table), `web/data.js` (`Q2Data`: SHA-256,
+    CRC-32, zip reading incl. self-extracting archives, IndexedDB store with
+    memory fallback, demo, upload, 3.20), `web/dataui.js` (panel), new
+    `needdata` page state, `web/index.html` and `web/page.css` rewritten.
+    Look: iron plates, rust, amber, hazard-stripe masthead, scanlines on
+    chrome only, drawn in CSS/SVG, phone breakpoint at 640 px, reduced-motion
+    block, amber focus outlines. `scripts/fetch-demo-for-deploy.sh` puts the
+    demo archive and license.txt in a build.
+  - **Deviations.** Retail baseq2 pak0, xatrix and rogue have no documented
+    SHA-256, so they are recognised by name (id rule) and by MD5 in the page
+    table only. `tests/web/lib.js` mounts a plain-files config so older tests
+    stay fast. A canvas border shrinks SDL's drawable (found: 5x5), so the
+    frame is a box-shadow. With pak0 missing the other files are still kept.
+    Retail `video/` files are stored too (memory heavy). The synthesized
+    Escape (lost pointer lock) goes to the canvas. `window.q2SyncRequests`
+    counts engine sync requests. The no-data texts now say id's paks are not
+    sent.
+  - **Failure proofs (broken, saw red, restored).** Engine hash value
+    corrupted: 3 `downloads` checks fail; id-name entry renamed: 5 fail.
+    `data.js` SHA-256 comparison disabled: data.js bad-demo and point320
+    wrong-hash fail. `PERSIST_SABOTAGE=nosync`: 4 fail. `KEYS_SABOTAGE=nokeys`:
+    6 fail; `noescape`: 2 fail.
+  - **Results.** lobby 177 x3, smoke 30, data 81, gamedata-table 25,
+    persist 19, keys 27, point320 34 (+4 with the real 3.20 .exe: the three
+    paks extracted with the plan's sizes), gameload, missing-import 5,
+    check-game-abi, test-relay (downloads: id-named and hash-matched renamed
+    paks refused, third-party pak file and loose file sent), test-relay-errors,
+    native unit tests; `make WITH_SDL3=no` with and without WITH_VNET, no
+    warnings. point320 failed once with a 60 s timeout when run straight
+    after other suites and passed 4 times alone.
+  - **Screenshots** (not in the repo), deviceScaleFactor 2:
+    /tmp/claude-0/s/061911029582/scratchpad/c7-shots/ landing, upload-open,
+    upload-empty, upload-wrong, upload-kept, lobby, room, each -desktop
+    (1280x900) and -phone (390x844). Fonts fall back to the system sans in
+    this container.
+
 ### C8. Addon game modules: ctf, The Reckoning (xatrix), Ground Zero (rogue)
 
 - **Goal:** the three official addons are built as `game.wasm` (browser) and
@@ -1688,3 +1734,4 @@ Still open:
 - Contents: baseq2/pak1.pak 12,992,754; baseq2/pak2.pak 45,055; ctf/pak0.pak 12,101,005
 - Third-party game.wasm uploads: off for now (user).
 - Windows: code review only; MinGW cross-compile as final wrap-up step (user).
+- Hosts refuse only id's paks (user, during C7). A relay player (`NA_VNET`; in the browser always) is refused a file only when it comes from an id pak: (a) a pak whose SHA-256 is in the engine's list (`fs_id_hashes` in `src/common/filesystem.c`), or (b) a pak with an id name in an id game directory (baseq2/pak0-2, ctf/pak0, xatrix/pak0, rogue/pak0). Hashing is lazy (first download request from a relay player) and cached per pak. Third-party paks' files and loose files are sent; plain UDP is unchanged. What a host shares is the host's responsibility (`doc/browser-port/playing-online.md`). The hash table is marked for extension: xatrix and rogue hashes are added in C8; no hashes are invented (retail pak0, xatrix, rogue are name-only for now).

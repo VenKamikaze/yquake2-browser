@@ -38,10 +38,11 @@
 #   vanished   a connected player is killed (no disconnect); once the relay
 #              has dropped it, the next joiner gets its 10.0.0.N and still
 #              gets client_connect at once (joiners use a random port)
-#   downloads  a relay player asks q2ded for a file from its pak: refused
-#              ("Not sending ...": pak contents never go to relay players);
-#              a loose file in the server's game directory is sent; a plain
-#              UDP player still gets the pak file, as before
+#   downloads  a relay player asks q2ded for files: one from an id pak found by
+#              its SHA-256 (the demo's pak0 under another name) and one from
+#              a generated baseq2/pak1.pak (id's name) are refused ("Not
+#              sending ..."); one from a third party's pak and a loose file
+#              are sent; plain UDP players get all of them, as before
 #   rejoin     a relay player leaves and connects again at once from the
 #              same room address and qport (a page leaving and joining
 #              again): the server gives it its old place (the zombie slot)
@@ -271,25 +272,44 @@ vanished_case() {
 }
 
 downloads_case() {
-	t_note "downloads: nothing from a pak to a relay player; loose files go; plain UDP unchanged"
+	t_note "downloads: files from id's paks never go to a relay player; third-party paks' and loose files do; plain UDP unchanged"
 	local R code sd pakfile=models/items/armor/body/tris.md2 loose=models/q2probe/loose.md2
+	local idfile=models/q2probe/idname.md2 thirdfile=models/q2probe/third.md2 home
+	home="$t_tmp/downloads-srv/.local/share/YamagiQ2/baseq2"
 	# a loose file in the server's own game directory (its home, searched first)
-	mkdir -p "$t_tmp/downloads-srv/.local/share/YamagiQ2/baseq2/models/q2probe"
-	head -c 3000 /dev/urandom > "$t_tmp/downloads-srv/.local/share/YamagiQ2/baseq2/$loose"
+	mkdir -p "$home/models/q2probe"
+	head -c 3000 /dev/urandom > "$home/$loose"
+	# (b) a generated stand-in with id's name pak1.pak in an id game directory
+	python3 "$root/tests/net/mkpak.py" "$home/pak1.pak" "$idfile=3000"
+	# (a) the demo's pak0 under another name: only its SHA-256 says whose it is
+	cp "$q2_data/baseq2/pak0.pak" "$home/renamed-demo.pak"
+	# a third party's pak (no id name, no id hash): its files are sent
+	python3 "$root/tests/net/mkpak.py" "$home/thirdparty.pak" "$thirdfile=3000"
 	host_room downloads || return
 	t_probe downloads-pak --relay "$R" --timeout 10 --connect --download "$pakfile" "room:$code"
-	t_check "downloads: a relay player is refused a file from the pak" \
+	t_check "downloads: a relay player is refused a file from a renamed copy of the demo pak0 (by hash)" \
 		has "$probe_out" "^probe: download $pakfile: refused$"
-	t_check "downloads: the server says why" \
-		has "$sd/out.txt" "^Not sending $pakfile to q2probe: it is in a pak"
+	t_check "downloads: the server says why: the file is in renamed-demo.pak, whose SHA-256 is an id pak's" \
+		has "$sd/out.txt" "^Not sending $pakfile to q2probe: it is in .*renamed-demo\\.pak, an id Software pak \\(its SHA-256 is that of an id pak\\)"
+	t_probe downloads-id --relay "$R" --timeout 10 --connect --download "$idfile" "room:$code"
+	t_check "downloads: a relay player is refused a file from a stand-in baseq2/pak1.pak (by name)" \
+		has "$probe_out" "^probe: download $idfile: refused$"
+	t_check "downloads: the server says why: id's name in an id game directory" \
+		has "$sd/out.txt" "^Not sending $idfile to q2probe: it is in .*baseq2/pak1\\.pak, an id Software pak \\(it has id's name"
+	t_probe downloads-third --relay "$R" --timeout 10 --connect --download "$thirdfile" "room:$code"
+	t_check "downloads: a file from a third-party pak is sent to a relay player" \
+		has "$probe_out" "^probe: download $thirdfile: sent, 1024 bytes in the first chunk"
 	t_probe downloads-loose --relay "$R" --timeout 10 --connect --download "$loose" "room:$code"
 	t_check "downloads: a loose file is sent to a relay player" \
 		has "$probe_out" "^probe: download $loose: sent, 1024 bytes in the first chunk"
 	t_probe downloads-udp --timeout 10 --connect --download "$pakfile" udp:127.0.0.1:27910
 	t_check "downloads: a plain UDP player still gets the file from the pak" \
 		has "$probe_out" "^probe: download $pakfile: sent, [0-9]+ bytes in the first chunk"
-	t_check "downloads: the server refused only the relay player's pak file" \
-		test "$(grep -ac '^Not sending' "$sd/out.txt")" = 1
+	t_probe downloads-udp-id --timeout 10 --connect --download "$idfile" udp:127.0.0.1:27910
+	t_check "downloads: a plain UDP player still gets the file from the id-named pak" \
+		has "$probe_out" "^probe: download $idfile: sent, [0-9]+ bytes in the first chunk"
+	t_check "downloads: the server refused exactly the two id-pak files, to the relay player" \
+		test "$(grep -ac '^Not sending' "$sd/out.txt")" = 2
 	stop_server downloads
 	t_stop_pid "$relay_pid"
 }

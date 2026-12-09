@@ -1052,6 +1052,7 @@ CLIENT_OBJS_ := \
 	src/common/filesystem.o \
 	src/common/glob.o \
 	src/common/md4.o \
+	src/common/sha256.o \
 	src/common/movemsg.o \
 	src/common/frame.o \
 	src/common/netchan.o \
@@ -1240,6 +1241,7 @@ SERVER_OBJS_ := \
 	src/common/filesystem.o \
 	src/common/glob.o \
 	src/common/md4.o \
+	src/common/sha256.o \
 	src/common/frame.o \
 	src/common/movemsg.o \
 	src/common/netchan.o \

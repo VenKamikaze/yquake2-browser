@@ -78,14 +78,18 @@ too. A dedicated server on a port other than 27910 is joined with
 
 ## Both players need the same game
 
-- **The same game data.** Nothing from a pak (`.pak`, `.pk3`) is ever sent
-  to a player in a relay room, whether the host is a page or the native
-  game: not a map, not a model, not a sound. A joiner without the host's
-  map, or without the data for the host's game (an addon such as The
-  Reckoning), is told which and does not get in. Loose files are another
-  matter: a custom map or model that the host has as a plain file in its
-  game directory is sent as Quake II always did. Players on plain UDP
-  (no relay, native only) get what they always got.
+- **The same game data.** A host never sends id Software's own paks to a
+  player in a relay room, whether the host is a page or the native game.
+  A pak counts as id's when its SHA-256 is in the engine's list of id paks
+  (so renaming or moving one does not help), or when it has an id name in
+  an id game directory (`baseq2/pak0` to `pak2`, `ctf/pak0`, `xatrix/pak0`,
+  `rogue/pak0`). A joiner without those, or without the data for the host's
+  game (an addon such as The Reckoning), is told which and does not get in.
+  Everything else is sent as Quake II always did: a file from a third-party
+  pak (a custom map or model in a community `.pak`), and loose files in the
+  game directory. What a host shares this way is the host's own
+  responsibility. Players on plain UDP (no relay, native only) get what
+  they always got.
 - **The same version.** A host of another protocol version refuses the
   joiner. Use the same release of the page and the native game.
 
@@ -110,7 +114,7 @@ back after a failure; the game's own line is on its console.
 | The host removed you from the game | You were kicked. |
 | The host has a different version of the game | The protocol versions differ. |
 | The host plays X, and this page has no game data for it | Add that game's data first. |
-| The host is playing the map X, which this page's game data does not include | The map is in the host's pak (never sent), or the host sends no maps. |
+| The host is playing the map X, which this page's game data does not include | The map is in one of id's paks (never sent), or the host sends no maps. |
 | The host's map X is another version of the one this page has | Both need the same map file. |
 | The host refused you: ... | The host's game said no (its own reason, if it gave one). |
 | The relay refused the game | The relay answered with an error of its own (another version of the relay, say). |

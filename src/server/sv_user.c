@@ -543,11 +543,14 @@ SV_BeginDownload_f(void)
 		sv_client->downloadcount = sv_client->downloadsize;
 	}
 
-	/* Nothing from a pak goes to a player in a relay room (and a
-	   browser host has no other players): a browser page has only the
-	   data its player has, and the demo's or someone's retail data is
-	   never passed on to it. Loose files (a custom map) still go. Plain
-	   UDP players get what they always got. */
+	/* Files from id Software's paks never go to a player in a relay room
+	   (and a browser host has no other kind of player): the demo's and
+	   the retail data are id's, and whoever has them has them from id.
+	   Which paks those are, FS_LastFileFromIdPak() says: a known hash or
+	   an id name in an id game directory. Files from anyone else's pak
+	   (a custom map pack) and loose files are sent, as are all files to
+	   plain UDP players, as always; what a host shares is the host's
+	   responsibility (doc/browser-port/playing-online.md). */
 	if (sv_client->download && file_from_pak &&
 #ifdef __EMSCRIPTEN__
 		true
@@ -556,10 +559,15 @@ SV_BeginDownload_f(void)
 #endif
 		)
 	{
-		Com_Printf("Not sending %s to %s: it is in a pak, and pak contents are never sent to relay players.\n",
-				name, sv_client->name);
-		FS_FreeFile(sv_client->download);
-		sv_client->download = NULL;
+		const char *pakname = NULL, *why = NULL;
+
+		if (FS_LastFileFromIdPak(&pakname, &why))
+		{
+			Com_Printf("Not sending %s to %s: it is in %s, an id Software pak (%s), and those are never sent to relay players.\n",
+					name, sv_client->name, pakname, why);
+			FS_FreeFile(sv_client->download);
+			sv_client->download = NULL;
+		}
 	}
 
 	if (!sv_client->download || ((strncmp(name, "maps/", 5) == 0) && file_from_protected_pak))

@@ -729,6 +729,7 @@ CL_WriteConfiguration(void)
 	fclose(f);
 
 	Cvar_WriteVariables(path);
+	Sys_SyncPersistent();
 }
 
 typedef struct
