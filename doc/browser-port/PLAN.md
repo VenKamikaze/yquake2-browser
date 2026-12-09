@@ -1425,6 +1425,18 @@ sequential is safer.
     - before the reviews' fixes, `hidden-stop` showed a hidden join to a
       missing room stuck in "connecting" (passes stopped with the room).
   - Results:
+    - With the reliable backlog: `node tests/web/lobby.js`, three runs:
+      175 checks, 0 failed, each (`loading-join`: the joiners start while
+      the host's client is in state 3; "Renamer connected" logged before
+      "Alice entered the game"; Alice connected and entered once);
+      `node tests/web/netplay.js`: 158, 0 failed;
+      `tests/net/test-relay.sh` (now with `loading`: A in the game after
+      278 configstrings and 135 baselines, about 3 s) and
+      `test-relay-errors.sh`: pass; `scripts/test-native-unit.sh`,
+      `smoke.js` (29), `gameload.js`, `missing-import.sh` (5),
+      `scripts/check-game-abi.sh` (33 imports), `make -j4 WITH_SDL3=no`
+      with and without `WITH_VNET` (no warnings), CMake 3.31 native with
+      ctest (5 of 5), `scripts/build-wasm.sh`: all pass.
     - `node tests/web/lobby.js`, three runs after the review fixes: 165
       checks, 0 failed, each (about 4 min). `rejoin`: back in the game
       0.9 to 1.4 s after a connect 0.3 s after Leave, never "full";
