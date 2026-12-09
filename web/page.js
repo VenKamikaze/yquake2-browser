@@ -19,9 +19,19 @@
 //   audio=dummy      SDL's dummy audio driver
 //   fast=1           test pacing: the page runs the game's frames from MessageChannel messages, not display frames
 //                    (Module.q2Fast, Module.q2DriveFrames; src/common/frame.c)
+//   relay=URL        the vnet relay's WebSocket URL (ws://HOST:PORT/vnet) in place of config.js's relay, which must
+//                    name none, and only on a page served from this machine (see "The relay" below)
+//   relay_wt=URL     the relay's WebTransport URL (https://HOST:PORT/vnet), tried first; same rules as relay=
+//   relay_cert=HEX   the SHA-256 of a development relay's certificate (-dev-cert), 64 hex digits; same rules
+//   impair=SPEC      VNET_IMPAIR for the game's relay connections (lat=60,jit=20,loss=2,seed=3)
+//   wakeevery=N      let only every Nth wake from the network run a hidden pass (0: none; a failure proof of the
+//                    hidden-tab tests, src/backends/emscripten/web.c)
+//   ticker=0         no ticker worker for hidden passes (the same)
 //   window.q2State   loading, ready, running, ended, error
 //   window.q2Out, q2Err  the game's output lines; window.q2Exit {code, message}; window.q2Starts
-//   window.q2Test    FS, pacing, pacedFrames, readFile, writeFile, listFiles, syncNow
+//   window.q2Net     the network game as the game last reported it (Module.q2NetStatus) and the line shown
+//   window.q2Test    FS, pacing, pacedFrames, readFile, writeFile, listFiles, syncNow, command(text) (a console
+//                    command, run before the next frame), stats (Module.q2Stats), hidden (Module.q2Hidden.stat)
 (function () {
   'use strict';
 
@@ -40,6 +50,46 @@
   var PERSIST = !(TEST && params.get('persist') === '0');
   var NOLOCK = TEST && params.get('nolock') === '1';
 
+  // ---- The relay --------------------------------------------------------------------------------------
+  // Adapted from doomlegacy-browser web/page.js. The relay is config.js's (Q2_CONFIG.relay), and nothing else: when
+  // it names one, relay=, relay_wt= and relay_cert= in the address are ignored (a page with testMode: true acts on
+  // ?test=1, and a crafted link must not send its visitors to another relay). When config.js names none, a test page
+  // (?test=1) served from this machine (a loopback host name) may take one from the address; anywhere else no network
+  // game is offered. The game gets the relay in its environment (Q2_NET_RELAY, ...), and its relay settings are
+  // read-only (src/backends/generic/net_vnet.c): no command line from a link, no console command can change them.
+  // impair= is a test hook like the others.
+  var MAX_RELAY = 255;
+  // The scheme in lower case: vnet compares it case-sensitively.
+  var RELAY_RE = /^wss?:\/\/(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?\/[\x21-\x7e]*$/;
+  var NET = { relay: '', relayWt: '', relayCert: '', impair: '', note: '', locked: false };
+  (function () {
+    var cfg = CONFIG.relay;
+    if (cfg) {
+      NET.locked = true;
+      if (typeof cfg !== 'string') { NET.note = 'config.js: relay must be a string, ws://HOST:PORT/vnet: no network game is offered.'; }
+      else if (cfg.length > MAX_RELAY) { NET.note = 'config.js: relay is ' + cfg.length + ' characters long (at most ' + MAX_RELAY + '): no network game is offered.'; }
+      else if (!RELAY_RE.test(cfg)) { NET.note = 'config.js: relay is not a ws:// or wss:// URL in lower case (wss://HOST/vnet): no network game is offered.'; }
+      else { NET.relay = cfg; }
+    }
+    if (NET.note) { console.warn(NET.note); }
+    if (!TEST) { return; }
+    function knob(name, max, re, what) {
+      var v = params.get(name);
+      if (v === null || v === '') { return ''; }
+      if (name !== 'impair') {
+        if (!LOOPBACK) { console.warn('Ignored ' + name + '= in the address: it acts only on a page served from this machine (localhost, 127.x.x.x, ::1).'); return ''; }
+        if (NET.locked) { console.warn('Ignored ' + name + '= in the address: config.js names a relay, and only it is used.'); return ''; }
+      }
+      if (v.length > max || !re.test(v)) { console.warn('Ignored ' + name + '= in the address: ' + what); return ''; }
+      return v;
+    }
+    var r = knob('relay', MAX_RELAY, RELAY_RE, 'give the relay as ws://HOST:PORT/vnet or wss://HOST/vnet, the scheme in lower case');
+    if (r) { NET.relay = r; }
+    NET.relayWt = knob('relay_wt', MAX_RELAY, /^https:\/\/[\x21-\x7e]+$/, 'give the WebTransport address as https://HOST:PORT/vnet');
+    NET.relayCert = knob('relay_cert', 64, /^[0-9a-fA-F]{64}$/, 'give the certificate hash as 64 hex digits');
+    NET.impair = knob('impair', 120, /^[a-z]+=[0-9.]+(,[a-z]+=[0-9.]+)*$/, 'for example lat=30,jit=10,loss=3,seed=7');
+  })();
+
   var DATA_DIR = '/q2';                 // the game's -datadir
   var HOME = '/home/web_user';
   var HOME_DIR = HOME + '/.yq2';        // Sys_GetHomeDir(): config, saved games, the console log
@@ -53,6 +103,7 @@
   var reloadBtn = document.getElementById('reload');
   var helpEl = document.getElementById('help');
   var testInfoEl = document.getElementById('testinfo');
+  var netEl = document.getElementById('net');
 
   var FS = null;
   var running = false;
@@ -106,6 +157,11 @@
       // the environment is read when the runtime starts
       m.ENV.HOME = HOME;
       if (TEST && params.get('audio') === 'dummy') { m.ENV.SDL_AUDIODRIVER = 'dummy'; }
+      // The relay (above) and the test knobs for it: the game reads them once, at its start.
+      if (NET.relay) { m.ENV.Q2_NET_RELAY = NET.relay; }
+      if (NET.relayWt) { m.ENV.Q2_NET_RELAY_WT = NET.relayWt; }
+      if (NET.relayCert) { m.ENV.Q2_NET_RELAY_CERTHASH = NET.relayCert; }
+      if (NET.impair) { m.ENV.VNET_IMPAIR = NET.impair; }
     }],
     onRuntimeInitialized: function () { prepare().catch(function (e) { finish('Could not start: ' + describe(e), true); }); },
     // exit() was called: Sys_Quit (status 0) or Sys_Error (Module.q2ExitMessage says why), src/backends/unix/system.c.
@@ -146,6 +202,53 @@
       ch.port2.postMessage(0);
     };
   }
+
+  // Failure proofs of the hidden-tab tests (src/backends/emscripten/web.c): fewer or no wakes, no ticker worker.
+  if (TEST && params.get('wakeevery') !== null) { Module.q2WakeEvery = +params.get('wakeevery') | 0; }
+  if (TEST && params.get('ticker') === '0') { Module.q2NoTicker = 1; }
+
+  // ---- The network game, as the game reports it -------------------------------------------------------
+  // Module.q2NetStatus(st) after a change (src/backends/emscripten/web.c): st.host and st.join are the rooms ({state:
+  // off, connecting, ready, failed; room, wanted, self, transport, error, max, retryMs}), st.client the client's state,
+  // st.ended how its last game with another machine ended. Module.q2Stats.clSilentMs says how long the host has been
+  // silent. One line under the picture says it in words; window.q2Net keeps it for the tests.
+  window.q2Net = { status: null, text: '' };
+  var SILENT_MS = 3000;
+  function netText(st) {
+    if (!st) { return ''; }
+    var h = st.host, j = st.join, lines = [];
+    var stats = Module.q2Stats || {};
+    var playing = st.client === 'connected' || st.client === 'active';
+    if (h.state === 'connecting') { lines.push('Creating a room on the relay...'); }
+    else if (h.state === 'ready') {
+      lines.push('Hosting room ' + h.room + ' (' + h.transport + '): players join with "connect room:' + h.room + '".');
+    } else if (h.state === 'failed' && h.error) {
+      lines.push('No room: ' + h.error + '.' + (h.retryMs >= 0 ? ' A new room in ' + Math.round(h.retryMs / 1000) + ' s.' : ''));
+    }
+    if (st.ended && st.client === 'disconnected') {
+      lines.push('The network game ended: ' + st.ended + '.');
+    } else if (j.state === 'connecting' && st.client === 'connecting') {
+      lines.push('Joining room ' + j.wanted + '...');
+    } else if (j.state === 'ready' && playing) {
+      lines.push('In room ' + j.room + ' (' + j.transport + ').');
+    } else if (j.state === 'failed' && j.error && st.client !== 'disconnected') {
+      lines.push('Room ' + j.wanted + ': ' + j.error + '.');
+    }
+    if (playing && st.server !== 'localhost' && stats.clSilentMs > SILENT_MS) {
+      lines.push('The host stopped answering ' + Math.floor(stats.clSilentMs / 1000) + ' s ago.');
+    }
+    return lines.join(' ');
+  }
+  function showNet() {
+    var text = netText(window.q2Net.status);
+    window.q2Net.text = text;
+    if (netEl.textContent !== text) { netEl.textContent = text; }
+    netEl.hidden = !text;
+    netEl.className = /ended|stopped answering|No room|Room [A-Z0-9]{6}:/.test(text) ? 'trouble' : '';
+  }
+  Module.q2NetStatus = function (st) { window.q2Net.status = st; showNet(); };
+  Module.q2NetRoom = function (code) { window.q2Net.room = code; };
+  setInterval(function () { if (running && window.q2Net.status) { showNet(); } }, 500);
 
   // A trap in WebAssembly would otherwise freeze the picture. Errors from elsewhere (an extension) are logged.
   function fromGame(err, file) {
@@ -447,7 +550,8 @@
 
   if (TEST) {
     testInfoEl.hidden = false;
-    testInfoEl.textContent = 'test mode: args=' + JSON.stringify(gameArgs()) + ' persist=' + PERSIST + ' fast=' + !!Module.q2Fast;
+    testInfoEl.textContent = 'test mode: args=' + JSON.stringify(gameArgs()) + ' persist=' + PERSIST + ' fast=' + !!Module.q2Fast +
+      (NET.relay ? ' relay=' + NET.relay : '') + (NET.relayWt ? ' relay_wt=' + NET.relayWt : '') + (NET.impair ? ' impair=' + NET.impair : '');
     window.q2Test = {
       get FS() { return FS; },
       get pacing() { return Module.q2Pacing ? Module.q2Pacing.how : 'frame'; },   // 'message' with fast=1
@@ -456,7 +560,12 @@
       readFile: function (name) { try { return FS.readFile(name); } catch (e) { return null; } },
       writeFile: function (name, bytes) { FS.writeFile(name, bytes); },
       listFiles: function (dir) { return FS.readdir(dir).filter(function (n) { return n !== '.' && n !== '..'; }); },
-      syncNow: syncNow
+      syncNow: syncNow,
+      // a console command, run by the game before its next frame (src/backends/emscripten/web.c)
+      command: function (text) { (Module.q2Commands || (Module.q2Commands = [])).push(String(text)); },
+      get stats() { return Module.q2Stats ? Object.assign({}, Module.q2Stats) : null; },
+      get hidden() { return Module.q2Hidden ? Object.assign({}, Module.q2Hidden.stat) : null; },
+      relay: NET
     };
   }
 

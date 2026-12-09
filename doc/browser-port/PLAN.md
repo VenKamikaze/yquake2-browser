@@ -1,6 +1,6 @@
 # Browser port and vnet networking: work plan
 
-Status: C1 and C2 implemented (see their implementation notes); C3 onwards
+Status: C1 to C5 implemented (see their implementation notes); C6 onwards
 is plan, revision 2 (9 Dec 2026, after the user's answers; see section 0).
 This file is the hand-off for the chunks below; each chunk is meant to be
 finished, reviewed and fixed in one session.
@@ -989,6 +989,131 @@ sequential is safer.
      `-dev-cert` relay (`st.transport` = `relay-wt` logged).
 - **Depends on:** C2, C4. **Risk:** high. **Tier:** advanced —
   asynchronous browser transports, throttling and three-process tests.
+- **Implementation notes (C5, as built):**
+  - Commands: `node tests/web/netplay.js [--list] [SCENARIO...]` (every
+    scenario but `real-hidden`, about 12 min with the default
+    `NETPLAY_PLAY=30`): `pair`, `pair-wt`, `native-joiners`, `native-host`,
+    `impaired`, `hidden-host`, `hidden-joiner`, `hidden-both`,
+    `hidden-local`, `frozen-short`, `frozen-long`, `frozen-host`;
+    `xvfb-run -a node tests/web/netplay.js real-hidden`
+    (`NETPLAY_REAL_SECS`, default 60). Failure proofs:
+    `NETPLAY_SABOTAGE=nowake|noticker|nogate` (the header of the test says
+    which checks each must fail). The test builds the relay and `q2probe`
+    when missing (via `tests/net/lib.sh`), starts the relay on
+    `127.0.0.1:0` with `-dev-cert`, runs `q2ded` and the native client as
+    nobody, and stops everything it started. It needs `build-web/release`,
+    `release/q2ded`, `testdata/`; the native client (`release/quake2`,
+    `xvfb-run`) is skipped, said so, when missing.
+  - Files: new `src/backends/emscripten/web.c` (the hidden-tab driver, the
+    draw gate, stats and the network status for the page; adapted from
+    `DL:src/sdl/i_web.c`); `frame.c` (`Sys_WebBeginFrame`/`EndFrame` around
+    `Qcommon_Frame`, `Sys_WebInit`); `net_vnet.c`/`.h` (`wake`, the page's
+    relay, `NETV_Active`, the transport line); `network.c` (no OS sockets,
+    no addresses besides rooms and loopback under Emscripten);
+    `cl_screen.c` (no drawing in a hidden pass); `cl_network.c`,
+    `cl_parse.c` (why a network game ended, for the page);
+    `sv_main.c` (`SV_WebFrameNum`); `sv_init.c` (no id master lookup in
+    the browser: it printed "Can't reach 192.246.40.37" at every map);
+    `web/page.js`, `index.html`,
+    `page.css`, `config.js` (relay rules, status line `#net`, test knobs);
+    `tests/web/netplay.js` (adapted from `DL:tests/web/netplay.js`).
+  - **The hidden-tab driver (deviation from D10: a worker ticker).**
+    Measured in a really hidden tab (headed Chromium 1243 under Xvfb, the
+    tab behind another tab): no animation frames, timers once a second,
+    and after five minutes once a minute (intensive throttling); a
+    dedicated worker's `setInterval(50)` stayed at 20 a second for 7
+    minutes. The wake (a `MessageChannel` post from `vnet_config.wake`,
+    coalesced) alone keeps a host going while any joiner is visible, but a
+    room whose players are all hidden (or one with no datagrams for a
+    while) only has the timers: 1 server frame a second (`noticker`
+    proof: 1.0 frames/s). So a pass is run by any of: the wake, a
+    Blob-URL worker ticking every 50 ms (only while hidden), a 250 ms
+    timer chain (last resort, e.g. a CSP that refuses `blob:` workers).
+    A pass runs only while `document.hidden` and `NETV_Active()` (a room
+    connecting or ready, or a host between two attempts); it is a full
+    `Sys_WebFrame` with `SCR_UpdateScreen` returning at once
+    (`Sys_WebDraw`). The elapsed clamp is C2's (a frame never accounts
+    for more than `WEB_MAX_FRAME_USEC`); a Quake II server runs at most one
+    100 ms frame per call anyway, so nothing bursts after a gap.
+    `Module.q2Hidden` keeps the counters (wakes, passes by wake, ticker,
+    timer, longest gap, draws left out).
+  - **The listen server's clock (a fix in shared code, native too).**
+    `Qcommon_Frame` handed `SV_Frame` the whole `servertimedelta` and
+    zeroed it; `SV_Frame` counts whole milliseconds, so every packet frame
+    lost up to 1 ms: a listen server ran about 4% slow (9.6 frames/s at
+    60 frames a second, below the 90% check under load). It now keeps the
+    remainder, as the dedicated frame below it already did.
+  - **The page's relay (D15), and a hole closed.** `config.js` `relay`
+    (ws:// or wss://, at most 255 characters) is the relay; `relay=`,
+    `relay_wt=` and `relay_cert=` (64 hex digits) count only on a test
+    page (`?test=1`) served from a loopback host name, and only when
+    `config.js` names no relay; `impair=` (VNET_IMPAIR) only on a
+    test page. The page passes them in the environment
+    (`Q2_NET_RELAY`, `Q2_NET_RELAY_WT`, `Q2_NET_RELAY_CERTHASH`), which
+    `NETV_Init` copies once. The game reads only those copies: `CVAR_NOSET`
+    alone did not protect the cvars, as `set net_relay URL u`
+    (`Cvar_FullSet`) gets past it; `net_relay*` are now read-only
+    displays in the browser. Native relay settings are unchanged.
+  - Browser `connect` to an IP or a host name says why it can't work (rooms
+    only); `NET_OpenIP` opens no sockets (Emscripten would turn them into
+    WebSockets to made-up addresses). Loopback single player is untouched.
+  - The status line under the picture (`#net`, `role=status`) says
+    "Creating a room on the relay...", "Hosting room X (transport):
+    players join with ...", "Joining room X...", "In room X (transport).",
+    "The host stopped answering N s ago." (more than 3 s of silence), and
+    after a remote game "The network game ended: <why>" (the server's
+    disconnect, a timeout, or the room's error; `Sys_WebNetNote` from
+    `cl_network.c`/`cl_parse.c`). `window.q2Net` holds the last status for
+    tests and C6.
+  - Minimal hooks for C6 (not a UI): `q2Test.command(text)` /
+    `Module.q2Commands` (console commands run at the start of a frame),
+    `Module.q2NetStatus`/`q2NetRoom` callbacks, `q2Test.stats`/`hidden`.
+    Hosting and joining are still console commands.
+  - **Acceptance 5 (deviation): "minimized" is not reachable here.**
+    Playwright keeps its pages visible whatever the window does, so
+    `real-hidden` drives a headed Chromium over the DevTools protocol
+    itself; `Browser.setWindowBounds` `minimized` leaves `document.hidden`
+    false under Xvfb (no window manager to iconify), which is logged; the
+    host tab is hidden by opening another tab in front of it, which hides
+    it for real (timers throttled as above). WebGL there needs
+    `--use-angle=swiftshader --enable-unsafe-swiftshader`.
+  - What headless shows and what it doesn't: the imitated hidden tab
+    (as `DL`) checks the engine's side (passes, no drawing, the server's
+    rate under a 1 s timer floor, with failure proofs); only
+    `real-hidden` shows the browser's throttling. Firefox and Safari were
+    not tried. A page hidden before its first frame (opened in a
+    background tab) does not start the game until shown (no pass without
+    a network game).
+  - Results (`NETPLAY_PLAY=30`):
+    - `node tests/web/netplay.js`: 129 checks, 0 failed. `pair` and
+      `pair-wt` (relay-ws / relay-wt): host server 10.0 frames/s, joiner
+      10.0 snapshots/s, each in the other's `players`. `native-joiners`:
+      q2probe's 1304-byte rcon packet reassembled, `cvarlist` back in 5
+      fragmented packets, the native client in the game and in `players`.
+      `native-host` and `impaired` (WebTransport, `lat=60,jit=20,loss=2` on
+      q2ded): 10.0 snapshots/s. `hidden-host`: 10.0 frames/s, 2523 passes
+      (1780 wake, 708 ticker, 35 timer), 0 drawn, longest gap 33 ms;
+      `hidden-joiner` 10.0 snapshots/s, map change while hidden;
+      `hidden-both` 10.0/10.0; `hidden-local` 0 frames, 0 hidden passes in
+      12 s. `frozen-short` back in step 0.3 s after the thaw;
+      `frozen-long` dropped by the host after 16 s, the page then says
+      the host stopped answering and that the game ended; `frozen-host`
+      "stopped answering" 3.6 s after the freeze, "ended" 15.2 s after.
+    - Failure proofs: `nowake` hidden-host 1.0 frames/s and 1.0 passes/s
+      (4 checks fail); `noticker` hidden-both 2.1 frames/s (4 fail);
+      `nogate` hidden-local runs 120 server frames hidden (2 fail).
+    - `real-hidden`, 60 s and 400 s: the tab's own 50 ms timer ran 1.0/s,
+      then 0.2/s over 400 s (once a minute after five minutes); the hidden
+      host's server 10.0 frames/s overall and in the last minute, the
+      joiner 10.0 snapshots/s, 0 drawn, longest gap 47 ms (400 s: 29840
+      passes, 21768 wake, 8007 ticker, 65 timer).
+    - Also passed: `tests/net/test-relay.sh`, `test-relay-errors.sh`,
+      `scripts/test-native-unit.sh`, `make -j4 WITH_SDL3=no`,
+      `WITH_VNET=no`, CMake native (`-DYQ2_BUILD_CLIENT=OFF`) with ctest,
+      `scripts/build-wasm.sh`, `tests/web/smoke.js`, `gameload.js`,
+      `scripts/check-game-abi.sh`, `tests/web/missing-import.sh`; and
+      `set net_relay ws://... u` in the browser left `net_status` at "none
+      configured".
 
 ### C6. Host and join from the page and the game (lobby)
 

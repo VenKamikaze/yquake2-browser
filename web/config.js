@@ -12,9 +12,15 @@
 //               download with checks, the browser cache and uploads of the player's own data come later (C7);
 //               until then each visit downloads the files again.
 //
-//   relay       The vnet relay for online play, as its WebSocket URL (ws://HOST:PORT/vnet or wss://HOST/vnet).
-//               '' (the default): no online play is offered. Nothing in the page address can choose a relay.
-//               (Online play comes in later chunks; this build does not use it yet.)
+//   relay       The vnet relay for online play, as its WebSocket URL: wss://HOST/vnet behind TLS (the game then also
+//               tries WebTransport at https://HOST/vnet first and falls back to the WebSocket), or ws://HOST:PORT/vnet.
+//               The scheme in lower case, at most 255 characters. '' (the default): no online play is offered.
+//               When this names a relay, nothing in the page address can change it, not even with ?test=1 (relay=,
+//               relay_wt= and relay_cert= are then ignored), and the game's relay settings are read-only (no console
+//               command or command line changes them). A page whose config.js names none takes relay= only with
+//               ?test=1 and only when it is served from this machine (localhost, 127.x.x.x, ::1).
+//               (Hosting and joining from the page's own buttons come in a later chunk; for now the game's console:
+//               a listen server with maxclients > 1 makes a room, "connect room:CODE" joins one.)
 //
 //   testMode    false (the default, and what a public site must keep). With true, a link with ?test=1 turns on the
 //               page's test hooks on any host, among them args=, which hands the visitor's game any command line, and

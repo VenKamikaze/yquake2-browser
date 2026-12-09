@@ -835,8 +835,10 @@ if(EMSCRIPTEN)
 	# quake2.{js,wasm}, started by the page (web/page.js): a factory
 	# createQuake2(Module), main() is called from the page's click
 	# (callMain), exit() ends the runtime and reaches Module.onExit.
+	# web.c: the page's side of the game (hidden tabs, status, commands).
 	add_executable(quake2 ${Client-Source} ${Client-SDL-Source} ${Client-Header}
 			${Platform-Specific-Source} ${Backends-Generic-Source}
+			${BACKENDS_SRC_DIR}/emscripten/web.c
 			${GLES3-Static-Source} ${GL3-Header} ${Glad-GLES3-Header})
 	set_target_properties(quake2 PROPERTIES
 			SUFFIX ".js"

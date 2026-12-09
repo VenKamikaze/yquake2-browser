@@ -1681,6 +1681,14 @@ SCR_UpdateScreen(void)
 		return; /* not initialized yet */
 	}
 
+#ifdef __EMSCRIPTEN__
+	/* a pass for a hidden browser tab: nobody sees the picture */
+	if (!Sys_WebDraw())
+	{
+		return;
+	}
+#endif
+
 	if ( gl1_stereo->value )
 	{
 		numframes = 2;

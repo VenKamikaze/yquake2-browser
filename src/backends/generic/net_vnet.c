@@ -166,6 +166,12 @@ NETV_RelayConfigured(void)
 }
 
 qboolean
+NETV_Active(void)
+{
+	return false;
+}
+
+qboolean
 NET_RoomFailed(const char *servername)
 {
 	return false;
@@ -181,6 +187,18 @@ NET_AddressGone(netadr_t adr)
 
 #include "header/net_frag.h"
 #include "vnet.h"
+
+/* What to check when the relay can't be reached: natively the player's
+   net_relay_udp, in the browser the page's relay (web/config.js). */
+#ifdef __EMSCRIPTEN__
+#define RELAY_HINT "is the relay running, and does it accept this page's origin?"
+#define RELAY_NONE "this page has no relay configured (web/config.js)"
+#define RELAY_STATUS_NONE "none configured (web/config.js)"
+#else
+#define RELAY_HINT "is net_relay_udp right, and is the relay running?"
+#define RELAY_NONE "no relay is configured (set net_relay_udp to the relay's host:port)"
+#define RELAY_STATUS_NONE "none configured (net_relay_udp)"
+#endif
 
 /* A joiner whose context failed asks again at most this often. */
 #define CLIENT_RETRY_MS 5000
@@ -256,6 +274,15 @@ static cvar_t *net_relay_udp;
 static cvar_t *net_relay_wt;
 static cvar_t *net_relay_certhash;
 static cvar_t *net_room;
+
+#ifdef __EMSCRIPTEN__
+/* The page's relay, from the environment at the start (NETV_Init). The
+   cvars only show it: "set net_relay URL u" (Cvar_FullSet) would get
+   past their CVAR_NOSET, so nothing reads them. */
+static char netv_page_relay[512];
+static char netv_page_relay_wt[512];
+static char netv_page_certhash[80];
+#endif
 
 static void NETV_Status_f(void);
 
@@ -352,7 +379,7 @@ static const char *
 NETV_RelayName(void)
 {
 #ifdef __EMSCRIPTEN__
-	return net_relay ? net_relay->string : "";
+	return netv_page_relay;
 #else
 	if (net_relay_udp && net_relay_udp->string[0])
 	{
@@ -375,13 +402,38 @@ NETV_RelayConfigured(void)
 	return NETV_RelayName()[0] != '\0';
 }
 
+static qboolean NETV_WantHost(void);
+
+qboolean
+NETV_Active(void)
+{
+	int i;
+
+	for (i = 0; i < 2; i++)
+	{
+		if (slots[i].ctx && ((slots[i].state == NETV_CONNECTING) ||
+			(slots[i].state == NETV_READY)))
+		{
+			return true;
+		}
+	}
+
+	/* a host between two rooms (the next one comes after a wait) */
+	return slots[NS_SERVER].retrying && !slots[NS_SERVER].permanent &&
+		NETV_WantHost();
+}
+
 /* All the relay settings in one string, to see whether they changed since
    a context was made. */
 static void
 NETV_RelayKey(char *out, size_t size)
 {
+#ifdef __EMSCRIPTEN__
+	snprintf(out, size, "%s\n%s\n%s", netv_page_relay, netv_page_relay_wt, netv_page_certhash);
+#else
 	snprintf(out, size, "%s\n%s\n%s\n%s", net_relay->string, net_relay_udp->string,
 			net_relay_wt->string, net_relay_certhash->string);
+#endif
 }
 
 /* ------------------------------------------------------------------- */
@@ -474,7 +526,7 @@ NETV_StringToAdr(const char *s, netadr_t *a)
 
 	if (!NETV_RelayConfigured())
 	{
-		Com_Printf("Can't reach %s: no relay is configured (set net_relay_udp to the relay's host:port)\n", s);
+		Com_Printf("Can't reach %s: " RELAY_NONE "\n", s);
 		return false;
 	}
 
@@ -532,9 +584,9 @@ NETV_Reason(int err, qboolean was_ready)
 	{
 		case VNET_ETIMEDOUT:
 			return was_ready ? "timed out: the relay went silent" :
-				"timed out: the relay did not answer (is net_relay_udp right, and is the relay running?)";
+				"timed out: the relay did not answer (" RELAY_HINT ")";
 		case VNET_ECONNREFUSED:
-			return "relay unreachable (is net_relay_udp right, and is the relay running?)";
+			return "relay unreachable (" RELAY_HINT ")";
 		case VNET_ENOROOM:
 			return "no such room (check the code)";
 		default:
@@ -626,9 +678,12 @@ NETV_Create(netv_slot_t *slot, const char *code, int port)
 
 #ifdef __EMSCRIPTEN__
 	cfg.relay = relay;
-	cfg.relay_wt = net_relay_wt->string[0] ? net_relay_wt->string : NULL;
-	cfg.relay_cert_sha256 = net_relay_certhash->string[0] ?
-		net_relay_certhash->string : NULL;
+	cfg.relay_wt = netv_page_relay_wt[0] ? netv_page_relay_wt : NULL;
+	cfg.relay_cert_sha256 = netv_page_certhash[0] ? netv_page_certhash : NULL;
+	/* A datagram or a change of the transport wakes the page, which
+	   runs a pass of the main loop if the tab is hidden (web.c): a
+	   hidden tab gets no animation frames and slow timers. */
+	cfg.wake = Sys_WebWake;
 #else
 	/* A host name is looked up here, once (it blocks like any other
 	   lookup of the engine's, NET_StringToAdr), and vnet gets the number. */
@@ -973,6 +1028,10 @@ NETV_HostFrame(void)
 		NETV_Say("Room code: %s\n", slot->room);
 		NETV_Say("Players join with \"connect room:%s\" (relay %s; you are %s, the room takes %i members).\n",
 				slot->room, NETV_RelayName(), slot->self, slot->max_members);
+#ifdef __EMSCRIPTEN__
+		/* WebTransport, or the WebSocket it fell back to */
+		NETV_Say("Room %s: connected to the relay by %s.\n", slot->room, slot->transport);
+#endif
 
 		if ((slot->max_members > 0) && (players > slot->max_members - 1))
 		{
@@ -1030,6 +1089,9 @@ NETV_ClientFrame(void)
 	if (changed == NETV_READY)
 	{
 		NETV_Say("Joined room %s as %s.\n", slot->room, slot->self);
+#ifdef __EMSCRIPTEN__
+		NETV_Say("Room %s: connected to the relay by %s.\n", slot->room, slot->transport);
+#endif
 		NETV_FlushPending(slot);
 	}
 	else if (changed == NETV_FAILED)
@@ -1153,10 +1215,37 @@ NETV_Init(void)
 	/* Empty by default: no relay address is built in (the browser page
 	   sets net_relay from its configuration). Only the native relay is
 	   kept in config.cfg; the browser's comes from the page each time. */
+#ifdef __EMSCRIPTEN__
+	/* The browser's relay is the page's alone (web/config.js, or a
+	   test page's relay= on this machine): the page hands it over in
+	   the environment, read here once, and nothing in the game (a
+	   command line from a link, the console, a config) can point the
+	   game at another relay. The cvars show it, read-only. */
+	{
+		const char *e;
+
+		e = getenv("Q2_NET_RELAY");
+		Q_strlcpy(netv_page_relay, e ? e : "", sizeof(netv_page_relay));
+		e = getenv("Q2_NET_RELAY_WT");
+		Q_strlcpy(netv_page_relay_wt, e ? e : "", sizeof(netv_page_relay_wt));
+		e = getenv("Q2_NET_RELAY_CERTHASH");
+		Q_strlcpy(netv_page_certhash, e ? e : "", sizeof(netv_page_certhash));
+	}
+
+	net_relay = Cvar_Get("net_relay", "", CVAR_NOSET);
+	net_relay_udp = Cvar_Get("net_relay_udp", "", CVAR_NOSET);
+	net_relay_wt = Cvar_Get("net_relay_wt", "", CVAR_NOSET);
+	net_relay_certhash = Cvar_Get("net_relay_certhash", "", CVAR_NOSET);
+	Cvar_ForceSet("net_relay", netv_page_relay);
+	Cvar_ForceSet("net_relay_udp", "");
+	Cvar_ForceSet("net_relay_wt", netv_page_relay_wt);
+	Cvar_ForceSet("net_relay_certhash", netv_page_certhash);
+#else
 	net_relay = Cvar_Get("net_relay", "", 0);
 	net_relay_udp = Cvar_Get("net_relay_udp", "", CVAR_ARCHIVE);
 	net_relay_wt = Cvar_Get("net_relay_wt", "", 0);
 	net_relay_certhash = Cvar_Get("net_relay_certhash", "", 0);
+#endif
 	net_room = Cvar_Get("net_room", "", CVAR_NOSET);
 
 	/* a code left over from a configuration file means nothing */
@@ -1515,7 +1604,7 @@ NETV_Status_f(void)
 	int i;
 
 	Com_Printf("relay: %s\n", NETV_RelayConfigured() ? NETV_RelayName() :
-			"none configured (net_relay_udp)");
+			RELAY_STATUS_NONE);
 
 	for (i = NS_SERVER; i >= NS_CLIENT; i--)
 	{

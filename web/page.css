@@ -63,3 +63,14 @@ progress {
   color: #999;
   font-size: 14px;
 }
+
+/* the network game in one line (web/page.js, showNet) */
+#net {
+  text-align: center;
+  margin: 0 16px 8px;
+  color: #cdb;
+}
+
+#net.trouble {
+  color: #fb7;
+}

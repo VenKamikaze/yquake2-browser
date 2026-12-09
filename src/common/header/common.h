@@ -902,6 +902,16 @@ void Sys_SetHighDPIMode(void);
 // Browser only (frame.c): one pass of the main loop
 #ifdef __EMSCRIPTEN__
 void Sys_WebFrame(void);
+
+// Browser only (backends/emscripten/web.c): the page around the game
+void Sys_WebInit(void);                  /* before the first frame */
+void Sys_WebBeginFrame(void);            /* every pass, before Qcommon_Frame */
+void Sys_WebEndFrame(void);              /* every pass, after it */
+int Sys_WebHiddenPass(void);             /* the page's hidden-tab driver: 1 if a pass ran */
+void Sys_WebWake(void *user);            /* vnet's wake callback */
+qboolean Sys_WebDraw(void);              /* false: a hidden pass, draw nothing */
+void Sys_WebNetNote(const char *why);    /* why the client's network game ends */
+int SV_WebFrameNum(int *clients);        /* sv_main.c: server frame, -1 if none */
 #endif
 
 // misc.c

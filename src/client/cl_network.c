@@ -793,6 +793,9 @@ CL_ReadPackets(void)
 	{
 		if (++cl.timeoutcount > 5)
 		{
+#ifdef __EMSCRIPTEN__
+			Sys_WebNetNote("the host stopped answering (timed out)");
+#endif
 			Com_Printf("\nServer connection timed out.\n");
 			CL_Disconnect();
 			return;

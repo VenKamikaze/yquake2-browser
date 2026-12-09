@@ -443,7 +443,9 @@ void
 SV_InitGame(void)
 {
 	int i, gamemode;
+#ifndef __EMSCRIPTEN__
 	char idmaster[32];
+#endif
 
 	if (svs.initialized)
 	{
@@ -516,8 +518,11 @@ SV_InitGame(void)
 
 	/* heartbeats will always be sent to the id master */
 	svs.last_heartbeat = -99999; /* send immediately */
+#ifndef __EMSCRIPTEN__
+	/* (a browser reaches no address outside relay rooms) */
 	Com_sprintf(idmaster, sizeof(idmaster), "192.246.40.37:%i", PORT_MASTER);
 	NET_StringToAdr(idmaster, &master_adr[0]);
+#endif
 
 	/* init game */
 	SV_InitGameProgs();

@@ -58,7 +58,13 @@
  * UDP "host:port"), net_relay (browser builds: its WebSocket URL),
  * net_relay_wt and net_relay_certhash (browser, WebTransport). All are
  * empty by default: without a relay nothing here creates a context and
- * room addresses are refused with "no relay is configured".
+ * room addresses are refused with "no relay is configured". In the
+ * browser they are read-only, set from the environment the page gives
+ * the game (Q2_NET_RELAY, Q2_NET_RELAY_WT, Q2_NET_RELAY_CERTHASH; web/page.js
+ * takes them from web/config.js), and contexts use RELAY_AUTO
+ * (WebTransport, falling back to the WebSocket) with vnet's wake callback
+ * set to Sys_WebWake (backends/emscripten/web.c: a hidden tab runs a pass
+ * when a datagram comes).
  *
  * Every vnet context is polled once per frame by NET_Frame (in every state,
  * draining nothing: NET_GetPacket drains). Datagrams pass through the
@@ -144,5 +150,9 @@ qboolean NETV_GetStatus(netsrc_t sock, netv_status_t *out);
 
 /* Whether a relay is configured (rooms are offered at all). */
 qboolean NETV_RelayConfigured(void);
+
+/* Whether a network game is under way: a context is entering a room or
+   is in one (the browser runs hidden passes only then, web.c). */
+qboolean NETV_Active(void);
 
 #endif /* NET_VNET_H */

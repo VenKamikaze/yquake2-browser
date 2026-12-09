@@ -394,6 +394,34 @@ SV_Optimizations(void)
 	return cv ? ((int)cv->value & OPTIMIZE_MASK_ALL) : 0;
 }
 
+#ifdef __EMSCRIPTEN__
+/* For the page and its tests (backends/emscripten/web.c): the number
+   of the last server frame, -1 without a running server, and in
+   *clients the players connected or in the game. */
+int
+SV_WebFrameNum(int *clients)
+{
+	int i;
+
+	*clients = 0;
+
+	if (!svs.initialized || (sv.state != ss_game))
+	{
+		return -1;
+	}
+
+	for (i = 0; i < maxclients->value; i++)
+	{
+		if (svs.clients[i].state >= cs_connected)
+		{
+			(*clients)++;
+		}
+	}
+
+	return sv.framenum;
+}
+#endif
+
 void
 SV_Frame(int usec)
 {

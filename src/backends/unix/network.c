@@ -478,6 +478,13 @@ NET_StringToAdr(const char *s, netadr_t *a)
 		return NETV_StringToAdr(s, a);
 	}
 
+#ifdef __EMSCRIPTEN__
+	/* A browser has no UDP: other machines are only reachable in a
+	   relay room. (Emscripten would make up an address for any name.) */
+	Com_Printf("Can't reach %s: in a browser other games are reached through relay rooms only (room:CODE)\n", s);
+	return false;
+#endif
+
 	if (!NET_StringToSockaddr(s, &sadr))
 	{
 		return false;
@@ -774,6 +781,14 @@ NET_OpenIP(void)
 
 	port = Cvar_Get("port", va("%i", PORT_SERVER), CVAR_NOSET);
 	ip = Cvar_Get("ip", "localhost", CVAR_NOSET);
+
+#ifdef __EMSCRIPTEN__
+	/* No OS sockets in a browser (Emscripten's emulation would turn
+	   them into WebSocket connections to made-up addresses): the
+	   network is relay rooms (net_vnet.c) and loopback. */
+	(void)ip;
+	return;
+#endif
 
 	if (!ip6_sockets[NS_SERVER])
 	{

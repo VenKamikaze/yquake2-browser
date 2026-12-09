@@ -1371,6 +1371,9 @@ CL_ParseServerMessage(void)
 				break;
 
 			case svc_disconnect:
+#ifdef __EMSCRIPTEN__
+				Sys_WebNetNote("the host ended the game or dropped this player");
+#endif
 				Com_Error(ERR_DISCONNECT, "Server disconnected\n");
 				return;
 

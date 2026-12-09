@@ -174,9 +174,11 @@ Qcommon_Buildstring(void)
    calls, Sys_WebFrame(), and it's the only per-frame entry point. It
    is called once per display frame (requestAnimationFrame) by
    Emscripten's main loop, or, with the page's test pacing, by the
-   page itself (later chunks: also to run a pass while the tab is
-   hidden, as a network game must keep going then). No ASYNCIFY:
-   nothing in Quake II waits in a loop besides the main loop. */
+   page itself, and while the tab is hidden in a network game by the
+   page's hidden-tab driver (Sys_WebHiddenPass, backends/emscripten/
+   web.c: no animation frames come then, and a network game must go
+   on; such a pass draws nothing). No ASYNCIFY: nothing in Quake II
+   waits in a loop besides the main loop. */
 
 /* A frame never accounts for more than this much time. After a long
    gap (a hidden or frozen tab, a slow load) the server and the client
@@ -232,7 +234,9 @@ Sys_WebFrame(void)
 	// Save global time for network- and input code.
 	curtime = (int)(newtime / 1000ll);
 
+	Sys_WebBeginFrame();
 	Qcommon_Frame((int)usec);
+	Sys_WebEndFrame();
 
 	if (!web_page_driven)
 	{
@@ -258,6 +262,7 @@ static void
 Qcommon_Mainloop(void)
 {
 	web_oldtime = Sys_Microseconds();
+	Sys_WebInit();
 
 	if (web_page_frames())
 	{
@@ -796,8 +801,12 @@ Qcommon_Frame(int usec)
 
 	// Run the serverframe.
 	if (packetframe) {
-		SV_Frame(servertimedelta);
-		servertimedelta = 0;
+		// The server counts whole milliseconds: keep the rest for the
+		// next frame, or the server clock runs slow (by up to a
+		// millisecond each packet frame, about 4% at 60 frames a
+		// second), as in the dedicated server's frame below.
+		SV_Frame(servertimedelta - servertimedelta % 1000);
+		servertimedelta %= 1000;
 	}
 
 
