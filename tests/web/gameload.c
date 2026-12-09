@@ -21,7 +21,8 @@
  *
  * Test of the game module ABI of the browser build. Linked with the same
  * main module flags as quake2 (see CMakeLists.txt), it dlopen()s
- * /baseq2/game.wasm (a side module), calls GetGameAPI() and ge->Init()
+ * the game module named on the command line (default /baseq2/game.wasm,
+ * a side module; baseq2, ctf, xatrix and rogue are tested), calls GetGameAPI() and ge->Init()
  * with stub imports, lets the game call gi.error(), which longjmp()s back
  * into this module, and checks that symbols defined both here and in the
  * game stay separate. Prints "gameload: PASS" or "gameload: FAIL ...".
@@ -111,6 +112,33 @@ stub_cvar(const char *name, const char *value, int flags)
 	return var;
 }
 
+static cvar_t *
+stub_cvar_set(const char *name, const char *value)
+{
+	/* the addons force deathmatch and similar in Init() */
+	return stub_cvar(name, value, 0);
+}
+
+static void
+stub_AddCommandString(const char *text)
+{
+	(void)text;
+}
+
+static int
+stub_index(const char *name)
+{
+	(void)name;
+	return 1;
+}
+
+static void
+stub_configstring(int num, const char *string)
+{
+	(void)num;
+	(void)string;
+}
+
 static void *
 stub_TagMalloc(int size, int tag)
 {
@@ -164,6 +192,13 @@ main(int argc, char **argv)
 	gi.dprintf = stub_dprintf;
 	gi.error = stub_error;
 	gi.cvar = stub_cvar;
+	gi.cvar_set = stub_cvar_set;
+	gi.cvar_forceset = stub_cvar_set;
+	gi.AddCommandString = stub_AddCommandString;
+	gi.modelindex = stub_index;
+	gi.soundindex = stub_index;
+	gi.imageindex = stub_index;
+	gi.configstring = stub_configstring;
 	gi.TagMalloc = stub_TagMalloc;
 	gi.TagFree = stub_TagFree;
 	gi.FreeTags = stub_FreeTags;
@@ -191,11 +226,18 @@ main(int argc, char **argv)
 	if (setjmp(abortframe) == 0)
 	{
 		ge->ReadGame("/nonexistent/game.ssv");
+
+		/* A multiplayer-only game (ctf) skips ReadGame: break the entity
+		   string instead, which makes the game call gi.error() too. */
+		static char brokenents[] = "{ \"classname\" \"worldspawn\"";
+		ge->SpawnEntities("test", brokenents, "");
 		check(false, "gi.error() did not return to the engine");
 	}
 	else
 	{
-		check(strstr(last_error, "Couldn't open") != NULL,
+		check(strstr(last_error, "Couldn't open") != NULL ||
+				strstr(last_error, "ED_ParseEntity") != NULL ||
+				strstr(last_error, "ED_ParseEdict") != NULL,
 				"gi.error() longjmp()ed back from the game");
 	}
 

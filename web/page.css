@@ -273,6 +273,7 @@ body.dragging::before {
 /* ---- online games and the room panel ---- */
 #online { max-width: 62rem; }
 #online .onlinerow { margin: 0 0 0.4rem; }
+#startchoice { margin: 0.4rem 0 0.8rem; }
 #codefield { width: min(18em, 100%); }
 #onlinemsg { margin: 0; max-width: 40em; }
 #onlinemsg.error, #netsay { color: var(--alarm); }

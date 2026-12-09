@@ -12,6 +12,7 @@
 # test_net_frag.c tests the fragmentation shim alone; test_frag_vnet_loopback.c
 # runs it over vnet's loopback backend with impairment (SEEDS, default
 # "1 2 3 4": one run each). Needs ext/vnet (git submodule update --init).
+# With the addons fetched it also runs tests/addons/coopspawn.sh.
 # Objects and programs go to build/unit/ (git-ignored). CC picks the compiler.
 set -euo pipefail
 
@@ -60,4 +61,10 @@ for mode in "${modes[@]}"; do
 		"$out/test_frag_vnet_loopback" "$seed"
 	done
 done
+
+# The addons' co-op spawn patch, when scripts/fetch-addons.sh has been run.
+if [ -f "${DEPS_DIR:-$root/build-deps}/addons/xatrix/src/player/client.c" ]; then
+	echo "== coopspawn (xatrix, rogue)"
+	"$root/tests/addons/coopspawn.sh"
+fi
 echo "test-native-unit.sh: all passed"

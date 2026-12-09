@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Browser port patch for the yquake2/xatrix addon (applied by
+# scripts/fetch-addons.sh to the pinned checkout; never edit the fetched tree).
+#
+# Co-op spawn points, as in the engine's baseq2 game (src/game/player/client.c):
+# SelectSpawnPoint's fallback, used when a co-op player has no coop spot of
+# its own, picks one of the first three info_player_coop within range of the
+# start spot. The pinned tag already advances through the coop spots (the
+# endless loop of C6, which restarted G_Find from NULL on each pass, is gone
+# upstream), but it compares the player index with the counter directly:
+# player 1 got the second spot in range, player 2 the third and player 3 none
+# (it stayed on the start spot, on top of player 0). Player N now gets the
+# Nth spot in range. Checked by tests/addons/coopspawn.sh.
+#
+diff --git a/src/player/client.c b/src/player/client.c
+index da626d3..4bf7704 100644
+--- a/src/player/client.c
++++ b/src/player/client.c
+@@ -1147,7 +1147,9 @@ SelectSpawnPoint(edict_t *ent, vec3_t origin, vec3_t angles)
+ 
+ 				if ((VectorLength(d) < dist))
+ 				{
+-					if (index == counter)
++					/* the first spot in range is for player 1 (player 0
++					   has the start spot itself), as in baseq2 */
++					if (index - 1 == counter)
+ 					{
+ 						spot = coopspot;
+ 						break;

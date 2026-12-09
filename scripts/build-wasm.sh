@@ -5,6 +5,9 @@
 #
 #   quake2.{js,wasm}       engine (client, server, GLES3 renderer built in)
 #   baseq2/game.wasm       game module (side module, loaded with dlopen)
+#   {ctf,xatrix,rogue}/game.wasm  the official addons' game modules, built
+#                          from the sources scripts/fetch-addons.sh fetches
+#                          (and each checked by scripts/check-game-abi.sh)
 #   index.html, page.js,   the page, copied from web/ (scripts/serve-wasm.sh
 #   lobby.js, page.css,    serves the directory)
 #   config.js
@@ -18,6 +21,7 @@
 # Run scripts/setup-emsdk.sh once before. Environment:
 #   DEPS_DIR   as for setup-emsdk.sh (default: <repo>/build-deps)
 #   BUILD_DIR  build directory (default: <repo>/build-web)
+#   NO_ADDONS  set to 1 to build only baseq2 (no git access needed)
 #   JOBS       parallel jobs (default: the number of CPUs)
 #
 # web/config.js is copied too: a deployed site edits its own copy, not
@@ -43,7 +47,14 @@ fi
 # shellcheck source=/dev/null
 source "$DEPS_DIR/env.sh"
 
-emcmake cmake -S "$root" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release "$@"
+addons=()
+if [ "${NO_ADDONS:-0}" != 1 ]; then
+	# git only, and nothing at all when the pinned checkouts are there
+	DEPS_DIR="$DEPS_DIR" "$root/scripts/fetch-addons.sh"
+	addons=(-DYQ2_ADDONS_DIR="$DEPS_DIR/addons")
+fi
+
+emcmake cmake -S "$root" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release "${addons[@]}" "$@"
 cmake --build "$BUILD_DIR" -j "${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}"
 
 # The page. Copied, not linked: the release directory is what gets deployed.

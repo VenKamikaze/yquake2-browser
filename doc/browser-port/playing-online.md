@@ -13,9 +13,13 @@ Adapted from doomlegacy-browser doco/browser/playing-online.md.
    screen has **Your name** (what the others see; this browser keeps it) and
    **Host an online game** with its choices:
    - **Game**: the game directories that have data (a `.pak` or `.pk3`) on
-     this page: `baseq2`, a mod, and an addon such as The Reckoning only
-     when its data and its game module are both there;
-   - **Mode**: deathmatch or co-op;
+     this page: `baseq2`, a mod, and an addon (Capture the Flag, The
+     Reckoning, Ground Zero) only when its data and its game module (the
+     page's own `ctf/game.wasm`, `xatrix/game.wasm`, `rogue/game.wasm`) are
+     both there;
+   - **Mode**: deathmatch or co-op; Capture the Flag has one mode, Capture
+     the Flag, which is multiplayer only (there is no co-op and no single
+     player in it);
    - **Map**: the maps in that game's data, no others;
    - **Players**: at most 8 in deathmatch (the relay's room size), 4 in
      co-op (the game's own limit).
@@ -34,6 +38,12 @@ Adapted from doomlegacy-browser doco/browser/playing-online.md.
 4. **Leave game** ends the game and brings back the start screen, where you
    can host or join another game without reloading. The others are told the
    host ended the game.
+
+**Playing a mission pack alone.** When the page has the data and the module
+of The Reckoning or Ground Zero, the start screen has a **Play** choice next
+to the start button (Quake II, The Reckoning, Ground Zero). The game starts in
+that game directory at its menu: New Game starts the mission pack. Capture
+the Flag has no single-player game, so it is not in that choice: host it.
 
 A link to host: `https://SITE/?host` (the start button then says "Click to
 host a game"). A page never starts by itself: the browser lets a page play
@@ -96,7 +106,10 @@ too. A dedicated server on a port other than 27910 is joined with
     id's data (the demo's `players/`, a retail install's files), and none
     is sent.
   A joiner without the host's map, or without the data for the host's game
-  (an addon such as The Reckoning), is told which and does not get in.
+  (an addon such as The Reckoning), is told which and does not get in. A
+  joiner who has the data needs no choice of its own: the host's server tells
+  the joiner's game which game directory to use (Capture the Flag, The
+  Reckoning or Ground Zero). Only the host runs the addon's game module.
   Everything else is sent as Quake II always did: a file from a third-party
   pak (a custom map or model in a community `.pak`) and, in a native
   game, loose files in the game directory. What a host shares this way is

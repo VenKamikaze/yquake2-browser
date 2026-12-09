@@ -256,10 +256,14 @@
   }
   // What game a pak is for by what is in it: Capture the Flag, The Reckoning, Ground Zero, or the base game (its colormap).
   // names: the lower case file names inspectPak found. null: nothing known (a mod's pak, say).
+  // The map names are the ones the addons' own sources name (C8, checked against the pinned sources, see PLAN.md):
+  // ctf: q2ctf1 (g_ctf.c's warp_list); xatrix: xintell (stuff/mapfixes/xintell.ent), xware, xsewer1, xcompnd2 and xship
+  // (g_spawn.c, g_phys.c, player/client.c); rogue: rmine1, rbase1 (stuff/mapfixes/*.ent) and rhangar1 (named by
+  // rhangar2.ent).
   var CONTENT = [
     ['ctf', ['maps/q2ctf1.bsp']],
-    ['xatrix', ['maps/xswamp.bsp', 'maps/xintell.bsp']],
-    ['rogue', ['maps/rmine1.bsp', 'maps/rhangar1.bsp']],
+    ['xatrix', ['maps/xintell.bsp', 'maps/xware.bsp', 'maps/xsewer1.bsp', 'maps/xcompnd2.bsp', 'maps/xship.bsp']],
+    ['rogue', ['maps/rmine1.bsp', 'maps/rbase1.bsp', 'maps/rhangar1.bsp']],
     ['baseq2', ['pics/colormap.pcx']]
   ];
   function gameByContent(names) {

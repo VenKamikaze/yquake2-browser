@@ -83,6 +83,29 @@ check(['baseq2/pak0.pak', 'baseq2/pak1.pak', 'baseq2/pak2.pak', 'ctf/pak0.pak', 
   `filesystem.c's id names are baseq2 pak0-2, ctf, xatrix, rogue pak0 (${cNames.join(' ')})`);
 check(PAKS.every((p) => cNames.includes(p.path)), 'every path in the table is one of the names the server refuses to send');
 
+// web/data.js: the content markers that tell an addon's bare pak (CONTENT) are map names the addons' own sources use
+// (scripts/fetch-addons.sh's checkouts; skipped without them)
+const content = read('web/data.js').slice(read('web/data.js').indexOf('var CONTENT = ['));
+const markers = {};
+for (const m of content.slice(0, content.indexOf('];')).matchAll(/\['([a-z0-9]+)', \[([^\]]*)\]\]/g)) markers[m[1]] = [...m[2].matchAll(/'maps\/([a-z0-9_]+)\.bsp'/g)].map((x) => x[1]);
+check(Object.keys(markers).join() === 'ctf,xatrix,rogue,baseq2' && markers.ctf.length >= 1 && markers.xatrix.length >= 3 && markers.rogue.length >= 3, 'the content markers: ctf, xatrix, rogue (maps) and baseq2');
+const addons = path.join(process.env.DEPS_DIR || path.join(R, 'build-deps'), 'addons');
+if (fs.existsSync(path.join(addons, 'xatrix', 'src'))) {
+  const text = (dir) => {
+    let out = '';
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const f = path.join(dir, e.name);
+      if (e.isDirectory()) { if (e.name !== '.git' && e.name !== 'build' && e.name !== 'release') out += text(f); }
+      else if (/\.(c|h|ent|md)$|^CHANGELOG$/.test(e.name)) out += fs.readFileSync(f, 'latin1') + '\n' + e.name + '\n';
+    }
+    return out;
+  };
+  for (const g of ['ctf', 'xatrix', 'rogue']) {
+    const src = text(path.join(addons, g));
+    for (const map of markers[g]) check(new RegExp(`\\b${map}\\b`).test(src), `${g}: the marker map ${map} is named in the addon's own sources or map fixes`);
+  }
+} else { console.log('  (the addons are not fetched: the markers are not checked against their sources; run scripts/fetch-addons.sh)'); }
+
 // the real demo
 const dd = path.join(R, 'testdata');
 if (fs.existsSync(path.join(dd, 'q2-314-demo-x86.exe'))) {

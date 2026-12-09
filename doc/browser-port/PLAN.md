@@ -1645,6 +1645,209 @@ sequential is safer.
 - **Depends on:** C7 (C2 for the build part). **Risk:** low-medium.
   **Tier:** standard — build plumbing proven by the spike, plus page wiring.
 
+- **Implementation notes (C8, as built):**
+  - **Pinned addons** (git only, lightweight release tags; the commit is
+    what is checked out and verified, the tag is for people):
+
+    | addon | repository | tag | commit |
+    |---|---|---|---|
+    | ctf | yquake2/ctf | `CTF_1_13` | `a0d8b16730769464ec121de628304db0073886c0` |
+    | xatrix | yquake2/xatrix | `XATRIX_2_17` | `d368a5ebd8faf154e2403436ecf3a87c28f7ace3` |
+    | rogue | yquake2/rogue | `ROGUE_2_16` | `9ebe99cc16219f7652f98c153c66d0f94d8b1483` |
+
+    All three are GPL-2.0 (each repository's `LICENSE` is "GNU General Public
+    License, version 2"; the sources carry the usual "version 2 of the License,
+    or (at your option) any later version"), the same as the engine. They are
+    fetched into `$DEPS_DIR/addons/<name>` (`build-deps/`, git-ignored) and
+    never committed. The spike (section 5) had used the then-current `master`
+    heads; the tags are the pinned versions now.
+  - **`scripts/fetch-addons.sh [name...]`.** `git init` + `fetch --depth 1
+    origin <commit>` (the tag if the server will not serve a bare commit), then
+    `checkout --detach`, `reset --hard`, then `git apply` of
+    `patches/addons/<name>-*.patch`. A stamp in the checkout's `.git`
+    (commit, hash of the patches, hash of the resulting diff) makes a second
+    run do nothing at all (no network, nothing touched, so builds are not
+    redone); another commit, a hand edit or a changed patch is reset to the pin
+    and patched again. Seen: first run, second run (no output but "ready"),
+    a hand-edited source (restored), a checkout at another commit (moved back).
+    `ADDONS_GIT_URL` names a mirror. The fetched trees are never edited by hand.
+  - **Patches** (`patches/addons/`, each with a header comment):
+    `xatrix-coop-spawn.patch` and `rogue-coop-spawn.patch`, see co-op below.
+    Nothing else was needed: no addon uses `setjmp`/`longjmp`, and none
+    imports anything outside `scripts/game-abi.txt` (31, 37 and 40 imported
+    functions for ctf, xatrix, rogue; baseq2 has 33).
+  - **Browser build.** `CMakeLists.txt`: with `YQ2_ADDONS_DIR` set (the
+    `scripts/build-wasm.sh` default: `$DEPS_DIR/addons`, after running
+    `fetch-addons.sh`; `NO_ADDONS=1` skips both) each addon whose sources are
+    there becomes a `game_<name>` MODULE target compiled from
+    `file(GLOB_RECURSE src/*.c)` (checked: exactly the files of each addon's
+    own Makefile, 26, 52 and 62) with the flags of baseq2 (the global flags:
+    `-fvisibility=hidden`, `-fwasm-exceptions`, `-sSIDE_MODULE=1`), output
+    `release/<name>/game.wasm`, and a `check-game-abi-<name>` target (part of
+    `all`) running `scripts/check-game-abi.sh`. Outside Emscripten the same
+    targets build native `game.so` files (optional: the native build of
+    record is the addons' own Makefiles below). The addons compile with a few
+    `-Wunused-but-set` warnings of their own (upstream code, not ours).
+  - **One ABI finding.** `xatrix` and `rogue` list `GetGameAPI` in their
+    savegame function tables, so their modules import `GOT.func.GetGameAPI`:
+    the address of a function they export themselves. `check-game-abi.sh`
+    refused it, and so would the engine's pre-load check in `Sys_GetGameAPI`
+    (`web_missing_imports`, found when the page first started rogue). Both now
+    accept a `GOT.func` import of a function the module itself exports (the
+    dynamic linker resolves it from the module: loaded and run in node and in
+    Chromium by `gameload`). A genuinely missing import is still refused
+    (`missing-import.sh`).
+  - **Native.** `scripts/build-native.sh --addons` (and `--addons-only`)
+    fetches, runs each addon's own `make -C $DEPS_DIR/addons/<name>` and copies
+    `game.so` to `release/<name>/game.so`; no warnings from the engine's flags,
+    none from the addons' own. A native `q2ded` plays them (below).
+  - **Co-op spawn.** The pinned tags of xatrix and rogue already keep
+    `coopspot` outside the loop (upstream fixed the endless loop after the
+    spike's snapshot), so the hang C6 found in baseq2 is not in them; ctf has
+    no such code (deathmatch only). What the tags still have is the
+    index compared with the counter as in the original code: player 1 got the
+    second spot in range, player 2 the third, player 3 none (it stayed on the
+    start spot, on player 0). The patches make it `index - 1 == counter`, as
+    in baseq2 after C6. Verified: `tests/addons/coopspawn.sh` cuts
+    `SelectSpawnPoint` out of the fetched `client.c`, builds it with the
+    addon's own headers and a made-up map (start spot, one coop spot 1000
+    units away like demo2's, three in range) and checks players 0 to 3 and the
+    ending of the loop when nothing is in range; with
+    `COOPSPAWN_PRISTINE=1` (the unpatched file) it fails for players 1 to 3
+    (3 checks, both addons). Also run, natively: `q2ded` with the patched
+    `xatrix` and `rogue` `game.so`, `+set coop 1 +map demo2`, three
+    `q2probe --connect --load` clients (build/net/q2probe, plain UDP): all
+    three in the game, no hang. In the browser: `lobby.js addon-coop` hosts
+    The Reckoning in co-op on demo2 and a second page joins and spawns.
+    **Not verified:** the addons' own maps (retail data), so coop spots that
+    really are within 550 units of a start spot in an addon's maps, and
+    xship's 2500 limit, only through the unit test's made-up map.
+  - **Page.** `web/page.js` fetches `ctf/game.wasm`, `xatrix/game.wasm`,
+    `rogue/game.wasm` next to the page (a 404, an error or something that is
+    not WebAssembly just means "not offered": a build without addons works as
+    before) into `/q2/<name>/game.wasm` before the data is installed.
+    `web/lobby.js` offers a game in "Host an online game" when its game
+    directory has a pak and, for an official addon, its module; ctf's one mode
+    is "Capture the Flag" (deathmatch 1, coop 0), the others have deathmatch and
+    co-op. New **Play** choice on the landing (`#startgame`) with Quake II and
+    each of The Reckoning and Ground Zero the page can play (ctf is hosted
+    only, being multiplayer): the start button then says "Click to play Ground
+    Zero" and the game starts with `+set game rogue`, at the game's menu (New
+    Game). Not offered with `?host`/`?join`. Hosting passes `+set game <name>`
+    as before; a joiner's game directory is set by the host's server (nothing
+    new in the engine), a joiner without the data gets the C6 "no-data"
+    words (`The host plays Capture the Flag, and this page has no game data for
+    it...`). The engine prints `Loaded game module: /q2/<name>/game.wasm`
+    (C2), which the tests read.
+  - **Content markers (web/data.js `CONTENT`).** Checked against the pinned
+    sources, which name these maps: ctf `q2ctf1` (`g_ctf.c`'s `warp_list`);
+    xatrix `xintell` (`stuff/mapfixes/xintell.ent`), `xware`, `xsewer1`,
+    `xcompnd2`, `xship` (`g_spawn.c`, `g_phys.c`, `player/client.c`); rogue
+    `rmine1`, `rbase1` (`stuff/mapfixes/*.ent`) and `rhangar1` (named by
+    `rhangar2.ent`). `xswamp`, a name C7 gave from memory, appears nowhere in
+    the sources: dropped (the C7 test pak now uses `xware`). `rmine1` and
+    `xintell` were right. `tests/web/gamedata-table.js` now checks every marker
+    name against the fetched addon sources.
+  - **id-pak tables.** Nothing to add: `src/common/filesystem.c` and
+    `web/gamedata.js` already hold the MD5 sums (doc/020_installation.md) and
+    the names of xatrix/pak0 and rogue/pak0, and no SHA-256 of them (or of the
+    retail pak0) is documented anywhere reliable, including the addons'
+    READMEs and changelogs, so none was added (comment updated).
+  - **Deviations.** The addon tags are the latest releases rather than the
+    spike's `master` heads. `gameload.c`'s stubs grew (`cvar_set`,
+    `cvar_forceset`, `AddCommandString`, model/sound/image index,
+    `configstring`) because the addons' `Init` uses them; for a deathmatch-only
+    game (ctf skips `ReadGame` in multiplayer) the `gi.error()` longjmp check
+    uses a broken entity string instead. `tests/web/data.js` and `lobby.js` lost
+    their "an addon is never offered yet" expectations. `tests/web/gameload.js`
+    takes `--games=a,b` and a build directory and runs each module in a node
+    child and in a Chromium page of its own.
+  - **Tests added.** `tests/web/gameload.js`: baseq2, ctf, xatrix and rogue
+    in node and in Chromium (8 passes). `tests/web/lobby.js`: `addons-offered`
+    (no addon data: only the base game and no choice; all three offered with
+    stand-in paks from `standins.js` and the build's modules; ctf's one mode and
+    its maps; modules blocked by a 404 or replaced by an HTML page: not offered;
+    single player Ground Zero: `game` is `rogue`, the log line names
+    `/q2/rogue/game.wasm`, not baseq2's, and a demo map runs; the default still
+    loads baseq2's), `addon-ctf` and `addon-coop` (host ctf deathmatch on
+    demo1 / The Reckoning co-op on demo2; the module loaded and `game` and the
+    mode set; a joiner with the data has `game` set to the host's and loads no
+    module; a second joiner without the data gets "The host plays Capture the
+    Flag, and this page has no game data for it..." and downloads nothing; the
+    co-op one also shows two players in the game, i.e. the spawn path of the
+    patched code in the real module). Because the addons need retail maps, the
+    stand-in paks prove the choice, the module and the game directory, not
+    play: the stand-in maps are never loaded, the demo's maps are used for
+    the game itself. `tests/addons/coopspawn.sh` (also run by
+    `scripts/test-native-unit.sh` when the addons are fetched).
+    `tests/web/gamedata-table.js` checks the content markers against the
+    fetched sources. `tests/web/data.js` and `point320.js` were adjusted to
+    the build's four game modules being in the data directory (modules are
+    not data; ctf is now offered).
+  - **Failure proofs (broken, saw red, restored).** The `+set game` for a
+    single-player mission pack removed from the page's `lobby.js`: 3
+    `addons-offered` checks fail (game directory, module loaded, "baseq2's
+    is not"). The host's `+set game` removed: 6 of `addon-ctf` fail. The page
+    not writing the addons' modules: 3 `addons-offered` checks and the
+    `addon-coop` scenario fail (nothing offered). The engine's `GOT.func`
+    allowance taken out of `web_missing_imports` (rebuilt): rogue refused
+    with "needs 1 symbol ... GetGameAPI", 3 checks fail. The checker's own
+    allowance removed: `check-game-abi.sh` refuses xatrix. A truncated
+    `xatrix/game.wasm`: `gameload.js` fails both xatrix runs. The unpatched
+    `client.c`: `coopspawn.sh` fails 3 checks per addon. A made-up marker
+    (`xswamp`) back in `CONTENT`: `gamedata-table.js` fails. `fetch-addons.sh`
+    against an edited tree and a tree at another commit: both put back.
+  - **Results (this tree).** `lobby.js` x3: 229 passed, 0 failed each (the
+    three new scenarios included); `netplay.js` 158; `smoke.js` 30;
+    `gameload.js` 8 of 8; `missing-import.sh` 5; `data.js` 113;
+    `gamedata-table.js` 37; `persist.js` 19; `keys.js` 29; `point320.js` 42;
+    `test-relay.sh`, `test-relay-errors.sh`, `test-native-unit.sh` pass;
+    `check-game-abi.sh` OK on the four modules; `make -j4 WITH_SDL3=no` with
+    and without `WITH_VNET` builds with no warnings; CMake 3.31.10 (venv)
+    native configure with `-DYQ2_BUILD_CLIENT=OFF -DYQ2_ADDONS_DIR=...` builds
+    q2ded, baseq2 and the three addon `game.so` files, and `ctest` runs 5 of 5.
+  - **Not verified (needs retail data or a person).** Any addon map: the real
+    CTF, Reckoning and Ground Zero levels, monsters, items and weapons of the
+    addons running in the browser; the real MD5s of the retail paks against a
+    real file; co-op with the addons' own coop spawn points. The page's "Play"
+    choice only starts the game in the addon's directory; that New Game then
+    starts the mission pack's first level is the game's own behaviour, seen
+    only on retail data.
+  - **Play-test steps for a retail owner.** Build and serve:
+    `scripts/setup-emsdk.sh`, `scripts/build-wasm.sh` (fetches the addons and
+    checks each module), `scripts/serve-wasm.sh`; for online play set `relay`
+    in `build-web/release/config.js`'s deployed copy, as `deploy.md` (C9) will
+    say, and run the relay.
+    1. Open the page, "Game data", "Choose a folder" and pick the Quake II
+       install (the folder that holds `baseq2`, `ctf`, `xatrix`, `rogue`).
+       The page says what it took; each of the folders it finds should be
+       listed under "Kept in this browser" (pak0.pak of `xatrix` and `rogue`
+       are recognised by name and MD5, a bare pak by its maps).
+    2. The start screen's **Play** choice now has The Reckoning and Ground
+       Zero (only if both its pak and this build's module are there). Choose
+       The Reckoning, "Click to play The Reckoning": the console (`~`) says
+       `Loaded game module: /q2/xatrix/game.wasm` once you start a game, the
+       menu's New Game starts the first level, with the mission pack's own
+       monsters, weapons and items. Repeat for Ground Zero.
+    3. Online (relay set): **Host an online game**, Game "Capture the Flag
+       (ctf)", map `q2ctf1`, Host. Others join with the code. Check on the
+       console `Loaded game module: /q2/ctf/game.wasm`, the red and blue
+       teams, picking up the enemy flag and scoring a capture. A page that
+       has no `ctf` data and tries to join is told "The host plays Capture
+       the Flag, and this page has no game data for it".
+    4. Host **The Reckoning** or **Ground Zero** in co-op (a first map such as
+       the pack's first level) with a second player: both spawn (the second
+       and third take coop spots; this is where the old endless loop hung
+       the host) and the room panel names the game. Then deathmatch in each
+       pack.
+    5. A native player: `scripts/build-native.sh --addons`, copy or link
+       `release/<name>/game.so` next to the pak in the game directory, set
+       `net_relay_udp` and `connect room:CODE`: the same game directory
+       follows the host's.
+    6. Report anything where the module loads and the level does not: the
+       console's `Loading library:` and `Loaded game module:` lines say which
+       module the engine used.
+
 ### C9. Deployment guide, docs, release packaging, one-shot test runner
 
 - **Goal:** the user can deploy the page and their own relay (reachable only

@@ -35,6 +35,8 @@
   // Game directories and map names as the game argument takes them.
   var WORD_RE = /^[a-z0-9_]{1,32}$/;
   var GAMES = { baseq2: 'Quake II', ctf: 'Capture the Flag', xatrix: 'The Reckoning', rogue: 'Ground Zero' };
+  // The official addons that have a single-player game (ctf is multiplayer only: it is hosted, not started alone).
+  var SOLO_ADDONS = ['xatrix', 'rogue'];
   var MOST_PLAYERS = 8;           // a relay room's default size (its -max-members), the host included
   var MOST_COOP = 4;              // the game allows co-op for 4 at most (sv_init.c)
 
@@ -180,14 +182,27 @@
     if (keep && items.some(function (it) { return it[0] === keep; })) { sel.value = keep; }
   }
 
+  function gameLabel(g) { return GAMES[g] ? GAMES[g] + (g === 'baseq2' ? '' : ' (' + g + ')') : g; }
   function fillGames() {
     var names = Object.keys(games).sort(function (a, b) { return a === 'baseq2' ? -1 : b === 'baseq2' ? 1 : a < b ? -1 : 1; });
-    options($('hostgame'), names.map(function (g) { return [g, GAMES[g] ? GAMES[g] + (g === 'baseq2' ? '' : ' (' + g + ')') : g]; }), $('hostgame').value || 'baseq2');
+    options($('hostgame'), names.map(function (g) { return [g, gameLabel(g)]; }), $('hostgame').value || 'baseq2');
+    // what a click on "Click to start" plays: the base game, or a mission pack (an addon with its data and module)
+    var solo = names.filter(function (g) { return g === 'baseq2' || SOLO_ADDONS.indexOf(g) >= 0; });
+    options($('startgame'), solo.map(function (g) { return [g, GAMES[g]]; }), $('startgame').value || 'baseq2');
     fillMaps();
   }
   function fillMaps() {
     var maps = games[$('hostgame').value] || [];
     options($('hostmap'), maps.map(function (m) { return [m, m]; }), $('hostmap').value);
+    fillMode();
+  }
+  // Capture the Flag is a deathmatch game: the one mode of ctf is "Capture the Flag" (deathmatch 1, coop 0, as the
+  // game forces anyway); the other games have deathmatch and co-op.
+  function fillMode() {
+    var ctf = $('hostgame').value === 'ctf';
+    var keep = $('hostmode').value;
+    options($('hostmode'), ctf ? [['dm', 'Capture the Flag']] : [['dm', 'Deathmatch'], ['coop', 'Co-op']], keep);
+    fillMost();
   }
   function fillMost() {
     var coop = $('hostmode').value === 'coop';
@@ -209,6 +224,11 @@
       most: most >= 2 && most <= MOST_PLAYERS ? most : 4,
     };
   }
+  // The game the start button plays alone: the select's, if it is one the page offers (data and module).
+  function soloGame() {
+    var g = $('startgame').value;
+    return g && g !== 'baseq2' && SOLO_ADDONS.indexOf(g) >= 0 && games[g] ? g : 'baseq2';
+  }
   function nameArg() {
     var n = $('playername').value.trim();
     return NAME_RE.test(n) ? n : '';
@@ -228,6 +248,8 @@
     var a = [];
     var n = nameArg();
     if (n) { a.push('+set', 'name', n); }
+    // a mission pack chosen on the start screen (single player: from the game's own menu); a host or joiner has its own
+    if (!intent.kind && soloGame() !== 'baseq2') { a.push('+set', 'game', soloGame()); }
     if (!cfg || !cfg.relay) { return a; }
     if (intent.kind === 'join') { a.push('+connect', 'room:' + intent.code); }
     if (intent.kind === 'host') {
@@ -303,7 +325,7 @@
   function startLabel() {
     if (intent.kind === 'host') { return 'Click to host a game'; }
     if (intent.kind === 'join') { return 'Click to join room ' + intent.code; }
-    return 'Click to start';
+    return soloGame() === 'baseq2' ? 'Click to start' : 'Click to play ' + GAMES[soloGame()];
   }
 
   // What the start screen offers before the game runs, from the relay and the address.
@@ -312,6 +334,8 @@
     var online = !!(cfg && cfg.relay);
     var asked = intent.kind || intent.error;
     $('online').hidden = !(online && window.q2State === 'ready') && !overlayOpen;
+    // more than the base game on offer: the choice of what the start button plays (not for ?host and ?join)
+    $('startchoice').hidden = cfg.started() || intent.kind || intent.error || window.q2State !== 'ready' || $('startgame').options.length < 2;
     if (cfg.started()) { return; }
     if (asked && !online) {
       // ?host or ?join on a page with no relay: say so, start nothing
@@ -489,6 +513,7 @@
     $('joinbtn').addEventListener('click', onJoin);
     $('hostgame').addEventListener('change', fillMaps);
     $('hostmode').addEventListener('change', fillMost);
+    $('startgame').addEventListener('change', updateStart);
     $('copylink').addEventListener('click', function () {
       var r = room();
       if (!r) { return; }

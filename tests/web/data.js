@@ -93,7 +93,7 @@ const scenarios = {
       // byte-identical to scripts/fetch-test-data.sh's extraction
       const want = walk(path.join(TESTDATA, 'baseq2'), TESTDATA, {});
       const got = await fsHashes(o.page, '/q2');
-      delete got['baseq2/game.wasm'];
+      for (const g of ['baseq2', 'ctf', 'xatrix', 'rogue']) { delete got[g + '/game.wasm']; }   // the build's game modules, not data
       const names = Object.keys(want);
       const diff = names.filter((n) => got[n] !== want[n]);
       const extra = Object.keys(got).filter((n) => !(n in want) && n !== 'license.txt');
@@ -247,7 +247,7 @@ const scenarios = {
       check(fsl['baseq2/pak0.pak'] === S.sha256(install['Quake2/baseq2/pak0.pak']) && fsl['ctf/pak0.pak'] === S.sha256(install['Quake2/ctf/pak0.pak']), 'the files are in the game\'s data directory, byte for byte');
       const info = await o.page.evaluate(() => ({ maps: Array.from(document.getElementById('hostmap').options).map((x) => x.value), games: Array.from(document.getElementById('hostgame').options).map((x) => x.value) }));
       check(info.maps.includes('base1') && info.maps.includes('q2dm1'), `the lobby reads the uploaded paks' maps (${info.maps.join(',')})`);
-      check(info.games.join() === 'baseq2', `... and offers ctf only with its game module, which C8 adds (${info.games.join(',')})`);
+      check(info.games.join() === 'baseq2,ctf', `... and offers ctf, whose game module the build has (${info.games.join(',')})`);
       check((await o.page.evaluate(() => typeof window.q2Data.persisted)) === 'boolean', 'the page asked the browser to keep the storage (navigator.storage.persist)');
       // reload: nothing uploaded again
       const before = s.log.length;
@@ -318,7 +318,7 @@ const scenarios = {
     const base = S.makePak({ 'maps/base1.bsp': 7000, 'pics/colormap.pcx': 800 });
     const base2 = S.makePak({ 'maps/base9.bsp': 3000, 'pics/colormap.pcx': 800 });
     const action = S.makePak({ 'maps/actionmap.bsp': 5000, 'action/x.md2': 900 });
-    const xat = S.makePak({ 'maps/xswamp.bsp': 6000 });
+    const xat = S.makePak({ 'maps/xware.bsp': 6000 });
     const rog = S.makePak({ 'maps/rmine1.bsp': 6000 });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'q2-mods-'));
     const w = (n, b) => { const f = path.join(dir, n); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, b); return path.join(dir, n.split('/')[0]); };

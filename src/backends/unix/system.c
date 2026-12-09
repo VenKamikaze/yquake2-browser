@@ -484,10 +484,18 @@ EM_JS(int, web_missing_imports, (const char *path, char *out, int outlen), {
 		var f = wasmImports[name];
 		return !!f && !f.stub;
 	};
+	/* The address of a function the module exports itself (the addons
+	   keep GetGameAPI in their savegame function tables) is no import
+	   the engine has to provide: the dynamic linker resolves it from
+	   the module. scripts/check-game-abi.sh allows the same. */
+	var own = {};
+	WebAssembly.Module.exports(mod).forEach(function (e) { own[e.name] = true; });
 	var missing = [];
 	WebAssembly.Module.imports(mod).forEach(function (imp) {
 		var ok;
 		if (runtime.indexOf(imp.name) >= 0) {
+			ok = true;
+		} else if (imp.module === 'GOT.func' && own[imp.name]) {
 			ok = true;
 		} else if (imp.module === 'GOT.mem') {
 			/* Data of the main module, known only if exported. */

@@ -2,13 +2,15 @@
 /*
  * Runs the gameload test (gameload.c) in node and in headless Chromium.
  *
- *   node tests/web/gameload.js [build-web]
+ *   node tests/web/gameload.js [build-web] [--games=baseq2,ctf]
  *
  * Expects <build-web>/test/gameload.{js,wasm} and
- * <build-web>/release/baseq2/game.wasm (scripts/build-wasm.sh). The
- * game module is written to /baseq2/game.wasm in the in-memory file system
- * before main() runs, as the browser loader does. Needs Playwright
- * (require('playwright')) for the browser part. Exits non-zero on failure.
+ * <build-web>/release/<game>/game.wasm for baseq2, ctf, xatrix and rogue
+ * (scripts/build-wasm.sh; --games limits the list). Each game module is
+ * written to /<game>/game.wasm in the in-memory file system before main()
+ * runs, as the browser loader does, and loaded with dlopen() by the test,
+ * which calls GetGameAPI() and Init(). Needs Playwright (require('playwright'))
+ * for the browser part. Exits non-zero on failure.
  */
 
 'use strict';
@@ -20,20 +22,25 @@ const path = require('path');
 
 const TIMEOUT_MS = 60000;
 
-const buildDir = path.resolve(process.argv[2] && !process.argv[2].startsWith('--')
-	? process.argv[2]
-	: path.join(__dirname, '..', '..', 'build-web'));
+const positional = process.argv.slice(2).filter((a) => !a.startsWith('--'));
+const buildDir = path.resolve(positional[0] || path.join(__dirname, '..', '..', 'build-web'));
 const testJs = path.join(buildDir, 'test', 'gameload.js');
-const gameWasm = path.join(buildDir, 'release', 'baseq2', 'game.wasm');
+const gamesArg = process.argv.find((a) => a.startsWith('--games='));
+const games = gamesArg ? gamesArg.slice(8).split(',') : ['baseq2', 'ctf', 'xatrix', 'rogue'];
+const childArg = process.argv.find((a) => a.startsWith('--node-child='));
+
+function wasmOf(game) {
+	return path.join(buildDir, 'release', game, 'game.wasm');
+}
 
 /* Runs in a child process: the Emscripten module in node. */
-function nodeChild() {
-	const game = fs.readFileSync(gameWasm);
+function nodeChild(gameName) {
+	const game = fs.readFileSync(wasmOf(gameName));
 	const Module = {
-		arguments: [], // not this script's process.argv
+		arguments: [`/${gameName}/game.wasm`], // not this script's process.argv
 		preRun: [() => {
-			Module.FS.mkdir('/baseq2');
-			Module.FS.writeFile('/baseq2/game.wasm', game);
+			Module.FS.mkdir(`/${gameName}`);
+			Module.FS.writeFile(`/${gameName}/game.wasm`, game);
 		}],
 		print: (line) => console.log(line),
 		printErr: (line) => console.error(line),
@@ -60,8 +67,8 @@ function verdict(label, lines) {
 	return false;
 }
 
-function runNode() {
-	const res = childProcess.spawnSync(process.execPath, [__filename, buildDir, '--node-child'], {
+function runNode(game) {
+	const res = childProcess.spawnSync(process.execPath, [__filename, buildDir, `--node-child=${game}`], {
 		encoding: 'utf8',
 		timeout: TIMEOUT_MS,
 	});
@@ -71,21 +78,22 @@ function runNode() {
 		lines.push(`FAIL: node exited with status ${res.status} ${res.signal || ''}`);
 	}
 
-	return verdict('node', lines);
+	return verdict(`${game}, node`, lines);
 }
 
-const PAGE = `<!doctype html>
+const PAGE = (game) => `<!doctype html>
 <html><head><meta charset="utf-8"><title>gameload</title></head><body>
 <script>
-fetch('/release/baseq2/game.wasm').then((r) => {
+fetch('/release/${game}/game.wasm').then((r) => {
 	if (!r.ok) throw new Error('fetching game.wasm: ' + r.status);
 	return r.arrayBuffer();
 }).then((game) => {
 	window.Module = {
 		preRun: [() => {
-			Module.FS.mkdir('/baseq2');
-			Module.FS.writeFile('/baseq2/game.wasm', new Uint8Array(game));
+			Module.FS.mkdir('/${game}');
+			Module.FS.writeFile('/${game}/game.wasm', new Uint8Array(game));
 		}],
+		arguments: ['/${game}/game.wasm'],
 		print: (line) => console.log(line),
 		printErr: (line) => console.error(line),
 	};
@@ -102,8 +110,9 @@ function serve() {
 		const url = decodeURIComponent(req.url.split('?')[0]);
 
 		if (url === '/') {
+			const game = new URL(req.url, 'http://x').searchParams.get('game');
 			res.writeHead(200, { 'Content-Type': 'text/html' });
-			res.end(PAGE);
+			res.end(PAGE(/^[a-z0-9]+$/.test(game) ? game : 'baseq2'));
 			return;
 		}
 
@@ -129,7 +138,7 @@ function serve() {
 	return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
-async function runBrowser() {
+async function runBrowser(game) {
 	let playwright;
 
 	try {
@@ -160,7 +169,7 @@ async function runBrowser() {
 			done();
 		});
 
-		await page.goto(`http://127.0.0.1:${server.address().port}/`);
+		await page.goto(`http://127.0.0.1:${server.address().port}/?game=${game}`);
 
 		let timer;
 		const timeout = new Promise((resolve) => {
@@ -173,26 +182,30 @@ async function runBrowser() {
 		server.close();
 	}
 
-	return verdict('chromium', lines);
+	return verdict(`${game}, chromium`, lines);
 }
 
 async function main() {
-	if (process.argv.includes('--node-child')) {
-		nodeChild();
+	if (childArg) {
+		nodeChild(childArg.slice('--node-child='.length));
 		return;
 	}
 
-	for (const f of [testJs, gameWasm]) {
+	for (const f of [testJs, ...games.map(wasmOf)]) {
 		if (!fs.existsSync(f)) {
 			console.log(`FAIL gameload: ${f} not found, run scripts/build-wasm.sh`);
 			process.exit(1);
 		}
 	}
 
-	const nodeOk = runNode();
-	const browserOk = await runBrowser();
+	let ok = true;
 
-	process.exit(nodeOk && browserOk ? 0 : 1);
+	for (const game of games) {
+		ok = runNode(game) && ok;
+		ok = (await runBrowser(game)) && ok;
+	}
+
+	process.exit(ok ? 0 : 1);
 }
 
 main().catch((e) => {

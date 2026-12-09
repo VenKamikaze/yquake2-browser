@@ -446,8 +446,8 @@ FS_PackQuickSearch(const fsPack_t *pak, const char *name)
  * hashed from q2-3.20-x86-full-ctf.exe (SHA-256 f82197c8...488baa) after their
  * MD5 sums matched doc/020_installation.md. No SHA-256 of the retail baseq2
  * pak0 (any version), of xatrix/pak0 or rogue/pak0 is documented anywhere
- * reliable, so none is invented here: those are recognised by their MD5 and by
- * name.
+ * reliable (C8 looked at the addons' READMEs and changelogs too: no hashes), so
+ * none is invented here: those are recognised by their MD5 and by name.
  *
  * TO EXTEND: add a line to fs_id_md5 (the MD5 as 32 lower case hex digits)
  * and/or fs_id_hashes (size in bytes, SHA-256 as 64 lower case hex digits),

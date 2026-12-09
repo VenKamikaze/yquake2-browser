@@ -498,6 +498,25 @@
     }
   }
 
+  // The official addons' game modules (ctf, xatrix, rogue: <dir>/game.wasm next to the page, when the build has them, C8)
+  // go into their game directories too. A build without one just does not offer that game (web/lobby.js offers an
+  // addon only with both its data and its module).
+  var ADDON_DIRS = ['ctf', 'xatrix', 'rogue'];
+  function addonModules() {
+    return Promise.all(ADDON_DIRS.map(function (g) {
+      return fetch(g + '/game.wasm').then(function (resp) {
+        return resp.ok ? resp.arrayBuffer() : null;
+      }).then(function (buf) {
+        if (!buf) { return; }
+        var b = new Uint8Array(buf);
+        // a server answering a missing file with its home page is not a game module
+        if (b.length < 8 || b[0] !== 0 || b[1] !== 0x61 || b[2] !== 0x73 || b[3] !== 0x6d) { console.warn(g + '/game.wasm is not a WebAssembly module: ' + g + ' is not offered'); return; }
+        mkdirs(DATA_DIR + '/' + g);
+        FS.writeFile(DATA_DIR + '/' + g + '/game.wasm', b);
+      }).catch(function (e) { console.warn('no game module for ' + g + ':', describe(e)); });
+    }));
+  }
+
   function prepare() {
     FS = Module.FS;
     mkdirs(DATA_DIR + '/baseq2');
@@ -516,7 +535,7 @@
     return ready.then(function () {
       // The game module is part of the build, served next to the page.
       return fetchBytes('baseq2/game.wasm', 'The game module').then(function (b) { FS.writeFile(DATA_DIR + '/baseq2/game.wasm', b); });
-    }).then(function () {
+    }).then(addonModules).then(function () {
       var plain = plainFiles();
       if (plain) {
         return plain.reduce(function (p, f) {

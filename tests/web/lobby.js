@@ -44,6 +44,11 @@ function writeConfig(relay) {
 // without its game module (which the lobby must not offer).
 const modPk3 = path.join(N.tmpRoot, 'mymod.pk3');
 const addonPak = path.join(N.tmpRoot, 'xatrix.pak');
+// Stand-ins for the addons' data (C8): the right file names, made-up contents (the real maps are retail data).
+const ctfPak = path.join(N.tmpRoot, 'ctf.pak');
+const roguePak = path.join(N.tmpRoot, 'rogue.pak');
+// baseq2 + the three addons, as the test hook files= takes them
+const ALL_DATA = 'baseq2/pak0.pak,t/ctf.pak=ctf/pak0.pak,t/xatrix.pak=xatrix/pak0.pak,t/rogue.pak=rogue/pak0.pak';
 function writeExtraData() {
   const zlib = require('zlib');
   const name = Buffer.from('maps/mymap.bsp');
@@ -63,6 +68,9 @@ function writeExtraData() {
   body.copy(pak, 12);
   pak.write('maps/xmap.bsp', 12 + body.length); pak.writeInt32LE(12, 12 + body.length + 56); pak.writeInt32LE(body.length, 12 + body.length + 60);
   fs.writeFileSync(addonPak, pak);
+  const S = require('./standins.js');
+  fs.writeFileSync(ctfPak, S.makePak({ 'maps/q2ctf1.bsp': 5000, 'maps/q2ctf2.bsp': 5000, 'ctf/flag.md2': 500 }));
+  fs.writeFileSync(roguePak, S.makePak({ 'maps/rmine1.bsp': 5000 }));
 }
 
 let envState = null;
@@ -73,7 +81,7 @@ async function env() {
     if (!fs.existsSync(L.PAK0)) { throw new Error(L.PAK0 + ' not found: run scripts/fetch-test-data.sh'); }
     writeConfig('');
     writeExtraData();
-    const server = await serve(L.BUILD, { '/config.js': configFile, '/t/mymod.pk3': modPk3, '/t/xatrix.pak': addonPak }, 0);
+    const server = await serve(L.BUILD, { '/config.js': configFile, '/t/mymod.pk3': modPk3, '/t/xatrix.pak': addonPak, '/t/ctf.pak': ctfPak, '/t/rogue.pak': roguePak }, 0);
     const port = server.address().port;
     envState = { server, browser: null, base: `http://127.0.0.1:${port}/index.html`, origin: `127.0.0.1:${port}` };
   }
@@ -104,6 +112,8 @@ async function openPage(name, query, o) {
   const e = await env();
   const m = { name, kind: 'page', errors: [], sockets: [] };
   m.context = await (o.browser || e.browser).newContext({ viewport: { width: 1000, height: 900 }, deviceScaleFactor: 1 });
+  // o.block: URL paths the server answers with 404 for this page (an addon's game module the build lacks, say)
+  for (const b of o.block || []) { await m.context.route((u) => u.pathname === b, (r) => r.fulfill({ status: 404, body: 'not found' })); }
   m.page = await m.context.newPage();
   m.page.on('pageerror', (err) => m.errors.push('pageerror: ' + err.message));
   m.page.on('crash', () => m.errors.push('the page crashed'));
@@ -364,11 +374,11 @@ async function hostOptions() {
     check(!!host.code && got2.deathmatch === '1' && got2.coop === '0' && got2.maxclients === '6' && got2.mapname === 'demo3', `deathmatch, demo3, 6: ${JSON.stringify(got2)}`);
     await checkNoFaults([host]);
     await host.close();
-    // more data (the test hook files=): a mod whose map is in a .pk3 is offered with it; The Reckoning's pak alone
-    // (no game module for it yet) is not
+    // more data (the test hook files=): a mod whose map is in a .pk3 is offered with it; The Reckoning's pak is offered
+    // with the build's game module for it (C8), and is not when the module is missing (see the "addons" scenario)
     host = await openPage('Ida', 'files=' + encodeURIComponent('baseq2/pak0.pak,t/mymod.pk3=mymod/maps.pk3,t/xatrix.pak=xatrix/pak0.pak'));
     const games = await host.ev(() => Array.from(document.querySelectorAll('#hostgame option')).map((o) => o.value).join());
-    check(games === 'baseq2,mymod', `a mod with a .pk3 is offered, an addon without its game module is not (${games})`);
+    check(games === 'baseq2,mymod,xatrix', `a mod with a .pk3 is offered, and an addon with its game module (${games})`);
     await host.page.selectOption('#hostgame', 'mymod');
     const modMaps = await host.ev(() => Array.from(document.querySelectorAll('#hostmap option')).map((o) => o.value).join());
     check(modMaps === 'mymap', `the mod's maps come from its .pk3 (${modMaps})`);
@@ -964,6 +974,147 @@ async function relayRuleHost() {
 
 // ---- the list ----------------------------------------------------------------------------------------------------
 
+// ---- the addons (C8) ---------------------------------------------------------------------------------------------
+
+const optionsOf = (m, sel) => m.ev((q) => Array.from(document.querySelectorAll(q + ' option')).map((o) => o.value).join(), sel);
+const loadedModule = (out) => (/^Loaded game module: (.*)$/m.exec(out) || [])[1] || '';
+
+// What the page offers with stand-in data: an addon only with both its data and its game module, ctf only as a
+// multiplayer game; what the start button plays; which game module the engine loads (the log line) for a mission pack
+// chosen on the start screen. The stand-ins have no real maps, so the game plays the demo's (the addons' own code on
+// them).
+async function addonsOffered() {
+  const relay = await relayFor();
+  const pages = [];
+  try {
+    // no addon data: only the base game, no choice
+    let m = await openPage('Ann', '');
+    pages.push(m);
+    check(await optionsOf(m, '#hostgame') === 'baseq2', `no addon data: only Quake II to host (${await optionsOf(m, '#hostgame')})`);
+    check(!(await m.visible('startchoice')), 'and no choice of game on the start screen');
+    await m.close();
+
+    // all three with their modules
+    m = await openPage('Bea', 'files=' + encodeURIComponent(ALL_DATA));
+    pages.push(m);
+    check(await optionsOf(m, '#hostgame') === 'baseq2,ctf,rogue,xatrix', `data and module: host offers ${await optionsOf(m, '#hostgame')}`);
+    check(await optionsOf(m, '#startgame') === 'baseq2,rogue,xatrix', `the start button plays the base game or a mission pack, not ctf (${await optionsOf(m, '#startgame')})`);
+    check(await m.visible('startchoice'), 'the choice shows on the start screen');
+    await m.page.selectOption('#hostgame', 'ctf');
+    check(await optionsOf(m, '#hostmode') === 'dm' && (await m.ev(() => document.getElementById('hostmode').selectedOptions[0].textContent)) === 'Capture the Flag',
+      'ctf: the one mode is Capture the Flag (no co-op)');
+    check(await optionsOf(m, '#hostmap') === 'q2ctf1,q2ctf2', `ctf: its maps come from its pak (${await optionsOf(m, '#hostmap')})`);
+    await m.page.selectOption('#hostgame', 'rogue');
+    check(await optionsOf(m, '#hostmode') === 'dm,coop', 'rogue: deathmatch and co-op');
+    await m.close();
+
+    // a module the build lacks: that game is not offered, though its data is there
+    m = await openPage('Cal', 'files=' + encodeURIComponent(ALL_DATA), { block: ['/xatrix/game.wasm', '/ctf/game.wasm'] });
+    pages.push(m);
+    check(await optionsOf(m, '#hostgame') === 'baseq2,rogue' && await optionsOf(m, '#startgame') === 'baseq2,rogue',
+      `without the modules of ctf and xatrix only rogue is offered (${await optionsOf(m, '#hostgame')})`);
+    await m.close();
+
+    // a "module" that is the server's home page is no module
+    m = await openPage('Dee', 'files=' + encodeURIComponent(ALL_DATA), { init: `(function(){ var f = window.fetch; window.fetch = function (u) { return /^rogue\\/game\\.wasm/.test(String(u)) ? Promise.resolve(new Response('<html>', { status: 200 })) : f.apply(this, arguments); }; })();` });
+    pages.push(m);
+    check(await optionsOf(m, '#hostgame') === 'baseq2,ctf,xatrix', `a module that is not WebAssembly is not offered (${await optionsOf(m, '#hostgame')})`);
+    await m.close();
+
+    // single player, a mission pack: +set game rogue reaches the engine, and rogue's module is the one loaded
+    m = await openPage('Eve', 'files=' + encodeURIComponent(ALL_DATA));
+    pages.push(m);
+    await typeName(m, 'Eve');
+    await m.page.selectOption('#startgame', 'rogue');
+    check((await m.ev(() => document.getElementById('start').textContent)) === 'Click to play Ground Zero', 'the start button names the game');
+    await click(m, '#start');
+    await L.waitState(m.page, ['running', 'error', 'ended'], 30000).catch(async () => { console.log((await m.ev(() => window.q2State)) + '\n' + (await m.out()).slice(-1200)); });
+    await inGame(m).catch(() => null);
+    check(await cvar(m, 'game') === 'rogue', 'the game directory is rogue (+set game rogue reached the engine)');
+    await m.cmd('map demo1');
+    const line = await m.waitOut(/^Loaded game module: .*$/m, 30000);
+    check(!!line && loadedModule(await m.out()) === '/q2/rogue/game.wasm', `rogue's game.wasm is the module loaded (${loadedModule(await m.out())})`);
+    check(!(await m.out()).includes('/q2/baseq2/game.wasm'), 'and baseq2\'s is not');
+    check(!!(await waitFor(async () => { const s = await m.stats(); return s && s.clState === CA_ACTIVE; }, 30000)), 'the mission pack\'s game runs a map (the demo\'s demo1)');
+    await checkNoFaults([m]);
+    await m.close();
+
+    // the base game is still the default, and loads baseq2's module
+    m = await openPage('Fay', 'files=' + encodeURIComponent(ALL_DATA));
+    pages.push(m);
+    check((await m.ev(() => document.getElementById('start').textContent)) === 'Click to start', 'the default is Click to start');
+    await click(m, '#start');
+    await L.waitState(m.page, 'running', 30000);
+    check(await cvar(m, 'game') === '', 'the base game plays with no game directory set');
+    await m.cmd('map demo1');
+    await m.waitOut(/^Loaded game module: .*$/m, 30000);
+    check(loadedModule(await m.out()) === '/q2/baseq2/game.wasm', `baseq2's module (${loadedModule(await m.out())})`);
+    await checkNoFaults([m]);
+  } finally {
+    await N.closeAll(pages);
+    await relay.stop();
+  }
+}
+
+// Hosting an addon room: the choice reaches the server (its game module is the one loaded, the game directory is the
+// addon's), a joiner with the data lands in the addon's game directory, a joiner without it is told in plain words.
+// kind: 'ctf' (deathmatch, a flag game) or 'xatrix' (co-op on demo2, where the endless co-op spawn loop was).
+async function addonRoom(sc) {
+  const relay = await relayFor();
+  const pages = [];
+  try {
+    const kind = sc.kind;
+    const label = kind === 'ctf' ? 'Capture the Flag' : 'The Reckoning';
+    const host = await openPage('Hal', 'files=' + encodeURIComponent(ALL_DATA));
+    pages.push(host);
+    await typeName(host, 'Hal');
+    await host.page.selectOption('#hostgame', kind);
+    // the stand-in's maps are not real: the demo's map, the addon's own code on it
+    const map = kind === 'ctf' ? 'demo1' : 'demo2';
+    await host.ev((mp) => { const sel = document.getElementById('hostmap'); sel.add(new Option(mp, mp)); sel.value = mp; }, map);
+    if (kind === 'xatrix') { await host.page.selectOption('#hostmode', 'coop'); }
+    await click(host, '#hostbtn');
+    const code = await panelCode(host, 60000);
+    check(!!code, `the room of the ${kind} host is up (${code || 'none'})`);
+    if (!code) { console.log((await host.out()).slice(-1500)); return; }
+    check(loadedModule(await host.out()) === `/q2/${kind}/game.wasm`, `${kind}'s game.wasm is the module loaded (${loadedModule(await host.out())})`);
+    check(await cvar(host, 'game') === kind, `the host's game directory is ${kind}`);
+    check(await cvar(host, 'deathmatch') === (kind === 'ctf' ? '1' : '0') && await cvar(host, 'coop') === (kind === 'ctf' ? '0' : '1'),
+      kind === 'ctf' ? 'deathmatch on, co-op off' : 'co-op on, deathmatch off');
+    const hp = await host.panel();
+    check(hp.game.includes(label), `the panel names the game (${hp.game})`);
+
+    // a joiner with the data: its game directory becomes the host's
+    const joiner = await openPage('Jan', 'files=' + encodeURIComponent(ALL_DATA));
+    pages.push(joiner);
+    await typeName(joiner, 'Jan');
+    await joiner.page.fill('#codefield', code);
+    await click(joiner, '#joinbtn');
+    check(!!(await waitActive(joiner, 60000)), 'the joiner with the data is in the game');
+    check(await cvar(joiner, 'game') === kind, `the joiner's game directory is ${kind} (set by the host's server)`);
+    check(!!(await panelShows(host, ['Hal', 'Jan'], kind === 'xatrix' ? 4 : 4, 30000)), 'both players are in: no hang in the spawn');
+    const jp = await joiner.panel();
+    check(jp.game.includes(label), `the joiner's panel names the game (${jp.game})`);
+    check(!loadedModule(await joiner.out()), 'the joiner loads no game module of its own');
+    await checkNoFaults([host, joiner]);
+    await joiner.close();
+
+    // a joiner without the data (the base game only): plain words, nothing downloaded
+    const bare = await openPage('Kit', '');
+    pages.push(bare);
+    await typeName(bare, 'Kit');
+    await bare.page.fill('#codefield', code);
+    await click(bare, '#joinbtn');
+    const said = await waitFor(async () => { const t = await bare.plain(); return /has no game data for it/.test(t) ? t : null; }, 30000);
+    check(!!said && said.includes(`The host plays ${label}`), `a joiner without the data is told in plain words (${said})`);
+    check(!/^Downloading /m.test(await bare.out()), 'nothing was asked for download');
+    await checkNoFaults([host]);
+  } finally {
+    await N.closeAll(pages);
+    await relay.stop();
+  }
+}
+
 const SCENARIOS = {
   'page-host-link': { desc: '?host shows the code and link once the host is in; a second page joins with the link read from the panel', run: pageHostLink },
   'buttons': { desc: 'host and join with the keyboard only; a pasted invite link joins; a bad code is refused', run: buttons },
@@ -978,6 +1129,9 @@ const SCENARIOS = {
   'loading-join': { desc: 'players join while the host\'s own client still loads (held by a test hook): the host stays in', run: loadingJoin },
   'hidden-stop': { desc: 'hidden passes stop when a hidden join fails and when a request is 30 s old', run: hiddenStop },
   'relay-rule-host': { desc: 'on a non-loopback host name, ?test=1&relay= in the link sets no relay', run: relayRuleHost },
+  'addons-offered': { desc: 'an addon is offered with its data and its module; the right game and module for a mission pack chosen on the start screen', run: addonsOffered },
+  'addon-ctf': { desc: 'host ctf: its module loads, a joiner with the data gets the game directory, one without gets the no-data words', run: addonRoom, kind: 'ctf' },
+  'addon-coop': { desc: 'host The Reckoning in co-op on demo2: its module loads, a second player spawns (no endless spawn loop)', run: addonRoom, kind: 'xatrix' },
   'no-relay': { desc: 'no relay: no buttons, ?host and ?join start nothing, a link cannot choose a relay', run: noRelay },
   'hidden-host-click': { desc: '"Host an online game", then another tab at once: the room is made and a joiner plays', run: hiddenClick, button: 'hostbtn' },
   'hidden-join-click': { desc: '"Join with a code", then another tab at once: the hidden page joins', run: hiddenClick, button: 'joinbtn' },

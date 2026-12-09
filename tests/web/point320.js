@@ -111,7 +111,7 @@ const scenarios = {
       check(/licence does not let this site pass it on/.test(text) && /drop the downloaded/.test(text), 'the page says why it does not host the file and what to do');
       check(/19,267,584 bytes/.test(text) && /f82197c8c8089202a4b3a85d8833b0c2e827a709d205c760369407c212488baa/.test(text), 'the size and SHA-256 it checks are shown');
       check(o.requests.every((u) => u.startsWith(new URL(s.base).origin) || u.startsWith('data:') || u.startsWith('blob:')), 'the page made no request to any other site (it never fetches the file)');
-      check(!s.log.some((u) => /3\.20|pak1|pak2|ctf/.test(u)), 'and nothing about the 3.20 files was requested from this site');
+      check(!s.log.some((u) => /3\.20|pak1|pak2|ctf/.test(u) && !/^\/?ctf\/game\.wasm$/.test(u)), 'and nothing about the 3.20 files was requested from this site (but the build\'s ctf/game.wasm)');
       await o.context.close();
     } finally { await s.close(); }
     // a config with an http link, and one with no point320
