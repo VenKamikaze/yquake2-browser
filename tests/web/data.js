@@ -313,6 +313,169 @@ const scenarios = {
     } finally { await s.close(); fs.rmSync(dir, { recursive: true, force: true }); }
   },
 
+  async mods(browser) {
+    // A mod's or an addon's pak0.pak must never take the place of baseq2/pak0.pak (the game would die on it).
+    const base = S.makePak({ 'maps/base1.bsp': 7000, 'pics/colormap.pcx': 800 });
+    const base2 = S.makePak({ 'maps/base9.bsp': 3000, 'pics/colormap.pcx': 800 });
+    const action = S.makePak({ 'maps/actionmap.bsp': 5000, 'action/x.md2': 900 });
+    const xat = S.makePak({ 'maps/xswamp.bsp': 6000 });
+    const rog = S.makePak({ 'maps/rmine1.bsp': 6000 });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'q2-mods-'));
+    const w = (n, b) => { const f = path.join(dir, n); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, b); return path.join(dir, n.split('/')[0]); };
+    const op = async (page, fn) => {
+      const n = await page.evaluate(() => window.q2Data.seq);
+      await fn();
+      await page.waitForFunction((x) => window.q2Data.seq > x && !window.q2Data.busy, n, { timeout: 120000, polling: 50 });
+      return page.evaluate(() => ({ err: document.getElementById('dataerr').hidden ? '' : document.getElementById('dataerr').textContent, msg: document.getElementById('datamsg').textContent, last: window.q2Data.last }));
+    };
+    const sizeOf = (k, p) => { const m = k.find((x) => x.startsWith(p + ':')); return m ? +m.split(':')[1] : null; };
+    try {
+      // 1. a folder with baseq2/pak0.pak and a mod's action/pak0.pak, in both orders of the names
+      for (const [label, modName] of [['action sorts first', 'action'], ['zzmod sorts last', 'zzmod']]) {
+        const s = await dataServer({ config: UPLOAD_ONLY });
+        try {
+          const o = await visit(browser, s);
+          await settled(o.page);
+          w(`Quake2/baseq2/pak0.pak`, base);
+          const root = w(`Quake2/${modName}/pak0.pak`, action);
+          await op(o.page, () => o.page.setInputFiles('#folderinput', root));
+          const k = await keptList(o.page);
+          check(sizeOf(k, 'baseq2/pak0.pak') === base.length, `${label}: baseq2/pak0.pak is the base game's (${sizeOf(k, 'baseq2/pak0.pak')} of ${base.length} bytes)`);
+          check(sizeOf(k, `${modName}/pak0.pak`) === action.length, `${label}: the mod's pak0.pak keeps its own directory (${modName}/pak0.pak)`);
+          const h = await fsHashes(o.page, '/q2/baseq2');
+          check(h['pak0.pak'] === S.sha256(base), `${label}: the game plays the base pak0.pak`);
+          await o.context.close();
+        } finally { await s.close(); fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir); }
+      }
+      // 2. with the demo in place: bare addon paks go to their games, and a mod's bare pak0.pak is not taken for the base game's
+      const s2 = await dataServer();
+      try {
+        const o = await visit(browser, s2);
+        check((await settled(o.page)) === 'ready', 'the demo is in (the site has it)');
+        const demoSize = sizeOf(await keptList(o.page), 'baseq2/pak0.pak');
+        const files = (list) => list.map(([n, b]) => ({ name: n, mimeType: 'application/octet-stream', buffer: b }));
+        let r = await op(o.page, () => o.page.setInputFiles('#fileinput', files([['pak0.pak', xat]])));
+        let k = await keptList(o.page);
+        check(sizeOf(k, 'xatrix/pak0.pak') === xat.length && sizeOf(k, 'baseq2/pak0.pak') === demoSize, `a bare pak0.pak with The Reckoning's maps goes to xatrix/ and the demo stays (xatrix ${sizeOf(k, 'xatrix/pak0.pak')}, baseq2 ${sizeOf(k, 'baseq2/pak0.pak')})`);
+        r = await op(o.page, () => o.page.setInputFiles('#fileinput', files([['pak0.pak', rog]])));
+        k = await keptList(o.page);
+        check(sizeOf(k, 'rogue/pak0.pak') === rog.length && sizeOf(k, 'baseq2/pak0.pak') === demoSize, 'a bare pak0.pak with Ground Zero\'s maps goes to rogue/ and the demo stays');
+        r = await op(o.page, () => o.page.setInputFiles('#fileinput', files([['pak0.pak', action]])));
+        k = await keptList(o.page);
+        check(r.last && !r.last.ok && /pak0\.pak was not kept: it is not a Quake II pak this page knows, and it has no folder to say which game it is for/.test(r.err) && sizeOf(k, 'baseq2/pak0.pak') === demoSize,
+          `a bare pak0.pak of a mod is refused in words and the demo stays ("${r.err.slice(0, 140)}")`);
+        // an unknown pak0.pak that holds the base game's pics/colormap.pcx may take the demo's place...
+        r = await op(o.page, () => o.page.setInputFiles('#fileinput', files([['pak0.pak', base]])));
+        k = await keptList(o.page);
+        check(sizeOf(k, 'baseq2/pak0.pak') === base.length && /baseq2\/pak0\.pak:\d+:upload/.test(k.join()), 'a bare pak0.pak with the base game\'s colormap replaces the demo\'s');
+        // ... but never an earlier pick of the player's own
+        r = await op(o.page, () => o.page.setInputFiles('#fileinput', files([['pak0.pak', base2]])));
+        k = await keptList(o.page);
+        check(sizeOf(k, 'baseq2/pak0.pak') === base.length && /already stored/.test(r.err) && /Forget my game data/.test(r.err), `an unknown pak0.pak does not silently replace the stored one ("${r.err.slice(0, 120)}")`);
+        // the demo's own installer does not replace the player's pak0.pak either
+        r = await op(o.page, () => o.page.setInputFiles('#fileinput', DEMO_FILE()));
+        k = await keptList(o.page);
+        check(r.last && r.last.kind === 'refused' && /Your own pak0\.pak is already stored here/.test(r.err) && sizeOf(k, 'baseq2/pak0.pak') === base.length, `the demo's installer does not overwrite the player's pak0.pak ("${r.err.slice(0, 120)}")`);
+        await o.context.close();
+      } finally { await s2.close(); }
+      // 3. a folder named after a mod and nothing else: no game directory in the pick, so it is not "the Quake II folder"
+      const s3 = await dataServer({ config: UPLOAD_ONLY });
+      try {
+        const o = await visit(browser, s3);
+        await settled(o.page);
+        const root = w('action/pak0.pak', action);
+        const r = await op(o.page, () => o.page.setInputFiles('#folderinput', root));
+        check(r.last && !r.last.ok && (await keptList(o.page)).length === 0 && /was not kept/.test(r.err), `a mod's folder alone does not become baseq2 ("${r.err.slice(0, 120)}")`);
+        await o.context.close();
+      } finally { await s3.close(); }
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  },
+
+  async rules(browser) {
+    // the page's own rules, without a game: names, hashes, sizes
+    const s = await dataServer({ config: UPLOAD_ONLY });
+    try {
+      const o = await visit(browser, s);
+      await settled(o.page);
+      const r = await o.page.evaluate(() => {
+        const D = window.Q2Data, T = D.targetFor;
+        return {
+          constructor: [T('constructor/pak0.pak', true), T('__proto__/pak0.pak', true), T('baseq2/constructor/x.pak', false), T('Quake2/__proto__/players/x/y.md2', false), T('baseq2/players/constructor/tris.md2', true)],
+          names: [T('baseq2/Bad Name!.pak'), T('baseq2/ok_name.pk3'), T('Quake2/baseq2/we$ird.pk3', true), T('x/we$ird.pak', false), T('baseq2/UPPER.PAK')],
+          mod: [T('Quake2/action/pak0.pak', true), T('pak0.pak', true), T('Quake2/pak0.pak', false), T('Quake2/players/pak0.pak', true), T('Quake2/.hidden/pak0.pak', true)],
+          mb: [D.mb(0), D.mb(500), D.mb(4076), D.mb(45055), D.mb(104857), D.mb(104858), D.mb(5000000), D.mb(12992754)],
+        };
+      });
+      check(r.constructor[0].dir === 'constructor' && r.constructor[0].mod && r.constructor[1].dir === '__proto__', 'a folder called constructor or __proto__ is only a mod folder, never a game directory by inheritance');
+      check(!!r.constructor[2] && !!r.constructor[3], 'odd folder names do not throw');
+      check(r.constructor[4].path === 'baseq2/players/constructor/tris.md2', `a player model folder called constructor is kept (${r.constructor[4].path})`);
+      check(r.names[0].skip && r.names[1].path === 'baseq2/ok_name.pk3' && r.names[2].skip && r.names[3].skip && r.names[4].path === 'baseq2/upper.pak',
+        `pak and pk3 names follow the same name rule as other files (${r.names.map((x) => x.skip ? 'skip' : x.path).join(' ')})`);
+      check(r.mod[0].path === 'action/pak0.pak' && r.mod[0].mod && r.mod[1].bare && r.mod[2].bare && r.mod[3].skip && r.mod[4].skip,
+        `a mod's folder keeps its name, a bare pak is bare, a folder called players or .hidden is not a mod (${r.mod.map((x) => x.skip ? 'skip' : (x.bare ? 'bare' : x.path)).join(' ')})`);
+      check(r.mb[0] === '1 KB' && r.mb[1] === '1 KB' && r.mb[2] === '4 KB' && r.mb[3] === '44 KB' && r.mb[5] === '0.10 MB' && r.mb[7] === '12.4 MB', `sizes below 0.1 MB are shown in KB (${r.mb.join(', ')})`);
+      // MD5 (the retail paks are known by it) against the platform's, and the table by MD5
+      const crypto = require('crypto');
+      const sizes = [0, 1, 55, 56, 63, 64, 65, 1000, 100003];
+      const got = await o.page.evaluate((sz) => sz.map((n) => { const b = new Uint8Array(n); for (let i = 0; i < n; i++) b[i] = (i * 131 + 17) & 255; return window.Q2Data.md5(b); }), sizes);
+      const want = sizes.map((n) => { const b = Buffer.alloc(n); for (let i = 0; i < n; i++) b[i] = (i * 131 + 17) & 255; return crypto.createHash('md5').update(b).digest('hex'); });
+      check(got.join() === want.join(), 'the JavaScript MD5 gives the same sums as the platform\'s, at every block boundary');
+      const k = await o.page.evaluate(() => {
+        const D = window.Q2Data, P = window.Q2_PAKS, by = (m) => P.find((p) => p.md5 === m);
+        const x = P.find((p) => p.path === 'xatrix/pak0.pak'), g = P.find((p) => p.path === 'rogue/pak0.pak'), rt = P.find((p) => p.path === 'baseq2/pak0.pak' && !p.demo);
+        return [D.known(123456789, null, x.md5).path, D.known(5, null, g.md5).path, D.known(5, null, rt.md5).path, D.known(5, null, '0'.repeat(32)), D.known(5, 'f'.repeat(64), null), by && 1];
+      });
+      check(k[0] === 'xatrix/pak0.pak' && k[1] === 'rogue/pak0.pak' && k[2] === 'baseq2/pak0.pak' && k[3] === null && k[4] === null, `xatrix, rogue and the retail pak0 are known by their MD5 (${k.slice(0, 3).join(' ')})`);
+      await o.context.close();
+    } finally { await s.close(); }
+  },
+
+  async limits(browser) {
+    // a zip cannot make the page unpack more than it says; and a config.js that does not say what the demo is gets nothing
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'q2-limits-'));
+    try {
+      const s = await dataServer({ config: UPLOAD_ONLY });
+      try {
+        const o = await visit(browser, s);
+        await settled(o.page);
+        const op = async (fn) => {
+          const n = await o.page.evaluate(() => window.q2Data.seq);
+          await fn();
+          await o.page.waitForFunction((x) => window.q2Data.seq > x && !window.q2Data.busy, n, { timeout: 120000, polling: 50 });
+          return o.page.evaluate(() => ({ err: document.getElementById('dataerr').hidden ? '' : document.getElementById('dataerr').textContent, last: window.q2Data.last }));
+        };
+        // 120 MB of zeros that say they are 1,000 bytes, in 120 KB of zip
+        const bomb = S.makeZip({ 'Quake2/baseq2/pak0.pak': Buffer.alloc(120 * 1048576) }, { usize: { 'Quake2/baseq2/pak0.pak': 1000 } });
+        const t0 = Date.now();
+        let r = await op(() => o.page.setInputFiles('#fileinput', { name: 'bomb.zip', mimeType: 'application/zip', buffer: bomb }));
+        check(bomb.length < 400000, `the stand-in is small (${bomb.length} bytes of zip)`);
+        check(r.last && r.last.kind === 'corrupt' && /unpacks to more than the 1,000 bytes it says it has/.test(r.err), `a zip entry that unpacks past its size is cut off and refused ("${r.err.slice(0, 130)}")`);
+        check((await keptList(o.page)).length === 0, 'nothing was stored');
+        const heap = await o.page.evaluate(() => performance.memory ? performance.memory.usedJSHeapSize : 0);
+        check(Date.now() - t0 < 30000, `and it did not take the page long (${Date.now() - t0} ms; JS heap ${(heap / 1048576).toFixed(0)} MB)`);
+        // a directory that claims 3 GB: refused before anything is read
+        const big = S.makeZip({ 'Quake2/baseq2/pak0.pak': Buffer.alloc(1000) }, { usize: { 'Quake2/baseq2/pak0.pak': 3000000000 } });
+        r = await op(() => o.page.setInputFiles('#fileinput', { name: 'big.zip', mimeType: 'application/zip', buffer: big }));
+        check(r.last && r.last.kind === 'toobig' && /more than this page unpacks in one go/.test(r.err), `an upload that adds up to more than 2 GB is refused in words ("${r.err.slice(0, 120)}")`);
+        check(await o.page.evaluate(() => !document.getElementById('dataerr').hidden && document.getElementById('dataerr').getAttribute('role') === 'alert'), 'and the error is an alert');
+        await o.context.close();
+      } finally { await s.close(); }
+      // config.js: a demo without sha256, then one without size
+      const demoCfg = (d) => `window.Q2_CONFIG = { data: { demo: ${d} }, relay: '', testMode: false };\n`;
+      for (const [what, d] of [['sha256', "{ url: 'q2-314-demo-x86.exe', size: 39015499 }"], ['size', "{ url: 'q2-314-demo-x86.exe', sha256: '7ace5a43983f10d6bdc9d9b6e17a1032ba6223118d389bd170df89b945a04a1e' }"]]) {
+        const s2 = await dataServer({ config: demoCfg(d) });
+        try {
+          const o = await visit(browser, s2);
+          const st = await settled(o.page);
+          const text = await o.page.evaluate(() => document.getElementById('status').textContent + ' ' + document.getElementById('dataerr').textContent + ' ' + document.getElementById('datamsg').textContent);
+          check(st === 'needdata' && /config\.js does not give the size and the SHA-256/.test(text), `a demo entry in config.js without ${what} is refused in plain words (state ${st})`);
+          check(s2.count(DEMO_URL) === 0, 'and the archive was not even downloaded');
+          await o.context.close();
+        } finally { await s2.close(); }
+      }
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  },
+
   async 'upload-demo'(browser) {
     const s = await dataServer({ config: UPLOAD_ONLY });
     try {
@@ -348,7 +511,7 @@ const scenarios = {
       check(r.last.kind === 'nopak0' && /No pak0\.pak was found/.test(r.text) && /baseq2 folder/.test(r.text) && r.state === 'needdata', `no pak0.pak: "${r.text.slice(0, 150)}"`);
       r = await pick(w('b/notes.doc', Buffer.from('this is a letter')));
       check(r.last.kind === 'wrongfile' && /None of these is Quake II data \(notes\.doc\)/.test(r.text), `a wrong file: "${r.text.slice(0, 150)}"`);
-      const good = S.makePak({ 'maps/base1.bsp': 20000, 'x/y.txt': 100 });
+      const good = S.makePak({ 'maps/base1.bsp': 20000, 'pics/colormap.pcx': 100 });
       r = await pick(w('c/pak0.pak', good.subarray(0, good.length - 3000)));
       check(r.last.kind === 'wrongfile' && /pak0\.pak is not a usable Quake II pak: .*cut off or damaged/.test(r.text), `a pak that is cut off: "${r.text.slice(0, 190)}"`);
       r = await pick(w('d/pak0.pak', Buffer.from('MZ this is a program, not a pak ................')));
@@ -366,7 +529,7 @@ const scenarios = {
       // over quota while storing the player's files (simulated: big files are refused)
       const o2 = await visit(browser, s, '?test=1&audio=dummy&nolock=1&idb=quota');
       await settled(o2.page);
-      const big = w('g/pak0.pak', S.makePak({ 'maps/base1.bsp': 300000 }));
+      const big = w('g/pak0.pak', S.makePak({ 'maps/base1.bsp': 300000, 'pics/colormap.pcx': 100 }));
       await o2.page.setInputFiles('#fileinput', big);
       await o2.page.waitForFunction(() => window.q2Data.last, null, { timeout: 30000 });
       const q = await o2.page.evaluate(() => ({ text: document.getElementById('dataerr').textContent, kind: window.q2Data.last.kind }));

@@ -927,8 +927,8 @@ CL_ParseServerData(void)
 
 #ifdef __EMSCRIPTEN__
 	/* The host's game needs data this page doesn't have: game data
-	   is never sent between players (paks are never downloaded), so
-	   the player must add it first. */
+	   of id's is never sent between players (id's paks are never
+	   downloaded), so the player must add it first. */
 	if (Sys_WebGameDataMissing(str))
 	{
 		Com_Error(ERR_DROP, "The host plays %s: this page has no game data for it", str);

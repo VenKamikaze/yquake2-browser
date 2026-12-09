@@ -1,5 +1,7 @@
 /*
- * SHA-256 (FIPS 180-4), public domain.
+ * SPDX-License-Identifier: CC0-1.0
+ *
+ * SHA-256 (FIPS 180-4). Public domain: no rights reserved.
  *
  * Written for this repository from the specification; the test vectors
  * are those of FIPS 180-2 and RFC 6234 (tests/net/test_sha256.c).

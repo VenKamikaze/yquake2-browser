@@ -488,6 +488,18 @@ SV_RefuseDownload(void)
 	SV_SendReply(&msg, 0);
 }
 
+/* Is the client the server is talking to a relay player? In the browser
+   always: a page has no plain UDP. */
+static qboolean
+SV_ClientIsRelayPlayer(void)
+{
+#ifdef __EMSCRIPTEN__
+	return true;
+#else
+	return sv_client->netchan.remote_address.type == NA_VNET;
+#endif
+}
+
 static void
 SV_BeginDownload_f(void)
 {
@@ -530,6 +542,18 @@ SV_BeginDownload_f(void)
 		return;
 	}
 
+	/* Relay players (a browser host has no other kind) never get video/ or
+	   music/: those are id's cinematics and tracks, the game never asks for
+	   them, and they are not in a pak so the pak rule below can't see them. */
+	if (SV_ClientIsRelayPlayer() &&
+		(Q_strncasecmp(name, "video/", 6) == 0 || Q_strncasecmp(name, "music/", 6) == 0))
+	{
+		Com_Printf("Not sending %s to %s: video and music files are never sent to relay players.\n",
+				name, sv_client->name);
+		SV_RefuseDownload();
+		return;
+	}
+
 	if (sv_client->download)
 	{
 		FS_FreeFile(sv_client->download);
@@ -544,30 +568,40 @@ SV_BeginDownload_f(void)
 	}
 
 	/* Files from id Software's paks never go to a player in a relay room
-	   (and a browser host has no other kind of player): the demo's and
-	   the retail data are id's, and whoever has them has them from id.
-	   Which paks those are, FS_LastFileFromIdPak() says: a known hash or
-	   an id name in an id game directory. Files from anyone else's pak
-	   (a custom map pack) and loose files are sent, as are all files to
-	   plain UDP players, as always; what a host shares is the host's
-	   responsibility (doc/browser-port/playing-online.md). */
-	if (sv_client->download && file_from_pak &&
-#ifdef __EMSCRIPTEN__
-		true
-#else
-		(sv_client->netchan.remote_address.type == NA_VNET)
-#endif
-		)
+	   (a browser host has no other kind of player): the demo's and the
+	   retail data are id's. Which paks those are, FS_LastFileFromIdPak()
+	   says: a known SHA-256 or MD5, or an id name in an id game directory.
+	   Files from anyone else's pak (a custom map pack) are sent, and in a
+	   native game so are loose files, as are all files to plain UDP
+	   players, as always; what a host shares is the host's responsibility
+	   (doc/browser-port/playing-online.md). In the browser loose files are
+	   the page's copy of id's data and are not sent either. */
+	if (sv_client->download && SV_ClientIsRelayPlayer())
 	{
 		const char *pakname = NULL, *why = NULL;
 
-		if (FS_LastFileFromIdPak(&pakname, &why))
+		if (file_from_pak)
 		{
-			Com_Printf("Not sending %s to %s: it is in %s, an id Software pak (%s), and those are never sent to relay players.\n",
-					name, sv_client->name, pakname, why);
+			if (FS_LastFileFromIdPak(&pakname, &why))
+			{
+				Com_Printf("Not sending %s to %s: it is in %s, an id Software pak (%s), and those are never sent to relay players.\n",
+						name, sv_client->name, pakname, why);
+				FS_FreeFile(sv_client->download);
+				sv_client->download = NULL;
+			}
+		}
+#ifdef __EMSCRIPTEN__
+		else
+		{
+			/* In the browser every loose file in the data directory was put
+			   there by the page from the player's own data (the demo, a
+			   retail install, the 3.20 files): id's, so never sent. */
+			Com_Printf("Not sending %s to %s: this page's loose game files come from id's data and are never sent to relay players.\n",
+					name, sv_client->name);
 			FS_FreeFile(sv_client->download);
 			sv_client->download = NULL;
 		}
+#endif
 	}
 
 	if (!sv_client->download || ((strncmp(name, "maps/", 5) == 0) && file_from_protected_pak))

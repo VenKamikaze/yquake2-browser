@@ -78,18 +78,30 @@ too. A dedicated server on a port other than 27910 is joined with
 
 ## Both players need the same game
 
-- **The same game data.** A host never sends id Software's own paks to a
+- **The same game data.** A host never sends id Software's own data to a
   player in a relay room, whether the host is a page or the native game.
-  A pak counts as id's when its SHA-256 is in the engine's list of id paks
-  (so renaming or moving one does not help), or when it has an id name in
-  an id game directory (`baseq2/pak0` to `pak2`, `ctf/pak0`, `xatrix/pak0`,
-  `rogue/pak0`). A joiner without those, or without the data for the host's
-  game (an addon such as The Reckoning), is told which and does not get in.
+  - *Paks.* A pak counts as id's when its MD5 or SHA-256 is in the engine's
+    list of id paks (the MD5 sums of doc/020_installation.md, and the
+    SHA-256 of the demo and the 3.20 paks; so renaming or moving one does
+    not help), or when it has an id name in an id game directory
+    (`baseq2/pak0` to `pak2`, `ctf/pak0`, `xatrix/pak0`, `rogue/pak0`).
+    The host works this out the first time a relay player asks for a file
+    from a pak, by reading the pak once (a retail pak0 takes a moment, and
+    in a page the game stops for that moment, once per pak). A pak that
+    cannot be read is treated as id's. Only paks of 1 MB or more are read
+    for the MD5, and paks of the sizes of the known ones for the SHA-256.
+  - *Video and music.* `video/` and `music/` files are never sent to relay
+    players: the game does not need them to play.
+  - *In a page,* loose files in the game directory are the page's copy of
+    id's data (the demo's `players/`, a retail install's files), and none
+    is sent.
+  A joiner without the host's map, or without the data for the host's game
+  (an addon such as The Reckoning), is told which and does not get in.
   Everything else is sent as Quake II always did: a file from a third-party
-  pak (a custom map or model in a community `.pak`), and loose files in the
-  game directory. What a host shares this way is the host's own
-  responsibility. Players on plain UDP (no relay, native only) get what
-  they always got.
+  pak (a custom map or model in a community `.pak`) and, in a native
+  game, loose files in the game directory. What a host shares this way is
+  the host's own responsibility. Players on plain UDP (no relay, native
+  only) get what they always got.
 - **The same version.** A host of another protocol version refuses the
   joiner. Use the same release of the page and the native game.
 

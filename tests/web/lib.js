@@ -29,16 +29,21 @@ async function start(mounts) {
   if (!fs.existsSync(PAK0)) { throw new Error(`${PAK0} not found: run scripts/fetch-test-data.sh`); }
   // The tests that are not about the game data take the demo's pak0 as a plain file (config.js's data.files, for
   // development); tests/web/data.js and the lobby's own config use the real thing.
-  const cfg = path.join(require('os').tmpdir(), `q2-test-config-${process.pid}.js`);
+  // The file lives in a directory of its own that stop() removes (and the process's exit, if a test dies first).
+  const cfgDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'q2-test-config-'));
+  const cfg = path.join(cfgDir, 'config.js');
+  const rmCfg = () => { try { fs.rmSync(cfgDir, { recursive: true, force: true }); } catch (e) { /* gone */ } };
+  process.on('exit', rmCfg);
   fs.writeFileSync(cfg, "window.Q2_CONFIG = { data: { files: [ { url: 'baseq2/pak0.pak', path: 'baseq2/pak0.pak' } ] }, relay: '', testMode: false };\n");
   const server = await serve(BUILD, Object.assign({ '/config.js': cfg }, mounts || {}), 0);
-  server.on('close', () => { try { fs.unlinkSync(cfg); } catch (e) { /* gone */ } });
+  server.on('close', rmCfg);
   const browser = await chromium.launch();
-  return { server, browser, base: `http://127.0.0.1:${server.address().port}/index.html` };
+  return { server, browser, rmCfg, base: `http://127.0.0.1:${server.address().port}/index.html` };
 }
 async function stop(env) {
   try { await env.browser.close(); } catch (e) { /* already gone */ }
   await new Promise((r) => env.server.close(r));
+  if (env.rmCfg) { env.rmCfg(); }
 }
 
 // Opens the page; collects uncaught page errors and dialogs. Returns { page, context, errors, consoleErrors }.

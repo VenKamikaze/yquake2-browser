@@ -621,9 +621,8 @@ Sys_WebConnectRefused(const char *text)
 	return false;
 }
 
-/* The official addons need their own data (paks), which is never sent
-   between players: a joiner without it can't play the host's game.
-   Other game directories may hold loose files the host can send. */
+/* The official addons need their own data (id's paks), which is never
+   sent between players: a joiner without it can't play the host's game. */
 static const struct
 {
 	const char *dir;

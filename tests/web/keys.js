@@ -120,6 +120,19 @@ async function main() {
     s = await waitStats(page, (x) => x.keyDest === 'game', 5000);
     t.check(s && s.keyDest === 'game', 'a real Escape closes it again');
 
+    // typing in a page field while the game runs: the page's key handling leaves it alone (a keypress default stopped there
+    // would eat the letters), and Tab moves the focus out of it
+    await page.evaluate(() => {
+      const i = document.createElement('input'); i.id = 'probefield'; i.type = 'text';
+      document.body.appendChild(i); i.focus();
+    });
+    await page.keyboard.type('Ana it\'s');
+    const typed = await page.evaluate(() => document.getElementById('probefield').value);
+    t.check(typed === "Ana it's", `typing into a page field while the game runs works (${typed})`);
+    await page.keyboard.press('Tab');
+    t.check(await page.evaluate(() => document.activeElement.id !== 'probefield'), 'and Tab leaves the field (keyboard users reach the page buttons this way)');
+    await page.evaluate(() => { document.getElementById('probefield').remove(); document.getElementById('canvas').focus(); window.__keys.length = 0; });
+
     // 3. keys (F1 opens the game's help screen and Tab its inventory; they come last, before the full screen part)
     for (const k of ['Tab', 'F1', 'Backspace', 'ArrowLeft']) { await page.keyboard.down(k); await page.waitForTimeout(80); await page.keyboard.up(k); }
     await page.keyboard.press('Quote');                       // the apostrophe: a keypress as well

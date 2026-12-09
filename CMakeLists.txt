@@ -543,6 +543,7 @@ set(Client-Source
 	${COMMON_SRC_DIR}/glob.c
 	${COMMON_SRC_DIR}/md4.c
 	${COMMON_SRC_DIR}/sha256.c
+	${COMMON_SRC_DIR}/md5.c
 	${COMMON_SRC_DIR}/movemsg.c
 	${COMMON_SRC_DIR}/frame.c
 	${COMMON_SRC_DIR}/netchan.c
@@ -625,6 +626,7 @@ set(Server-Source
 	${COMMON_SRC_DIR}/glob.c
 	${COMMON_SRC_DIR}/md4.c
 	${COMMON_SRC_DIR}/sha256.c
+	${COMMON_SRC_DIR}/md5.c
 	${COMMON_SRC_DIR}/frame.c
 	${COMMON_SRC_DIR}/movemsg.c
 	${COMMON_SRC_DIR}/netchan.c

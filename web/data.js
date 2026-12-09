@@ -28,6 +28,9 @@
   var DB_NAME = 'yq2-data';
   var PAKS = window.Q2_PAKS || [];
   var GAME_DIRS = window.Q2_GAME_DIRS || { baseq2: 'Quake II' };
+  // own properties only: a folder called constructor or __proto__ is not a game directory
+  function own(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+  var MAX_UNPACKED = 2 * 1024 * 1024 * 1024;   // what one pick may unpack to in all: more is refused, not tried
   var P320 = window.Q2_POINT320 || { paks: [] };
 
   function DataError(kind, message, extra) {
@@ -37,7 +40,7 @@
     if (extra) { Object.keys(extra).forEach(function (k) { e[k] = extra[k]; }); }
     return e;
   }
-  function mb(n) { return (n / 1048576).toFixed(n < 10485760 ? 2 : 1) + ' MB'; }
+  function mb(n) { return n < 104858 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1048576).toFixed(n < 10485760 ? 2 : 1) + ' MB'; }
   function fmt(n) { return Number(n).toLocaleString('en-US'); }
   function describe(e) { return (e && (e.message || e.name)) ? (e.message || e.name) : String(e); }
   function noop() {}
@@ -101,6 +104,40 @@
     return new Promise(function (resolve) { setTimeout(function () { resolve(sha256js(bytes)); }, 0); });
   }
 
+  // MD5, for the retail paks that doc/020_installation.md lists by their MD5 only (no SHA-256 is documented). Not a
+  // security check: the page uses it to say which game a file is. Returns 32 lower case hex digits.
+  var MD5_S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+  var MD5_K = (function () { var k = new Int32Array(64); for (var i = 0; i < 64; i++) { k[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) | 0; } return k; })();
+  function md5(bytes) {
+    var n = bytes.length, full = n - (n % 64), h = new Int32Array([0x67452301, 0xefcdab89 | 0, 0x98badcfe | 0, 0x10325476]);
+    var m = new Int32Array(16), i;
+    function block(buf, off) {
+      var a = h[0], b = h[1], c = h[2], d = h[3], j, f, g, t, sh;
+      for (j = 0; j < 16; j++) { m[j] = buf[off + j * 4] | (buf[off + j * 4 + 1] << 8) | (buf[off + j * 4 + 2] << 16) | (buf[off + j * 4 + 3] << 24); }
+      for (j = 0; j < 64; j++) {
+        if (j < 16) { f = (b & c) | (~b & d); g = j; }
+        else if (j < 32) { f = (d & b) | (~d & c); g = (5 * j + 1) & 15; }
+        else if (j < 48) { f = b ^ c ^ d; g = (3 * j + 5) & 15; }
+        else { f = c ^ (b | ~d); g = (7 * j) & 15; }
+        t = (a + f + MD5_K[j] + m[g]) | 0; sh = MD5_S[(j >> 4) * 4 + (j & 3)];
+        a = d; d = c; c = b; b = (b + ((t << sh) | (t >>> (32 - sh)))) | 0;
+      }
+      h[0] = (h[0] + a) | 0; h[1] = (h[1] + b) | 0; h[2] = (h[2] + c) | 0; h[3] = (h[3] + d) | 0;
+    }
+    for (i = 0; i < full; i += 64) { block(bytes, i); }
+    var tail = new Uint8Array(n - full + 9 <= 64 ? 64 : 128);
+    tail.set(bytes.subarray(full));
+    tail[n - full] = 0x80;
+    var lo = (n * 8) >>> 0, hi = Math.floor(n / 536870912);
+    var e = tail.length;
+    tail[e - 8] = lo & 255; tail[e - 7] = (lo >>> 8) & 255; tail[e - 6] = (lo >>> 16) & 255; tail[e - 5] = (lo >>> 24) & 255;
+    tail[e - 4] = hi & 255; tail[e - 3] = (hi >>> 8) & 255; tail[e - 2] = (hi >>> 16) & 255; tail[e - 1] = (hi >>> 24) & 255;
+    for (i = 0; i < e; i += 64) { block(tail, i); }
+    var out = '';
+    for (i = 0; i < 16; i++) { var v = (h[i >> 2] >>> (8 * (i & 3))) & 255; out += (v < 16 ? '0' : '') + v.toString(16); }
+    return out;
+  }
+
   var CRC_TABLE = (function () {
     var t = new Uint32Array(256);
     for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) { c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1); } t[n] = c >>> 0; }
@@ -143,7 +180,9 @@
     }
     return out;
   }
-  function inflateRaw(data) {
+  // limit: the most bytes the entry may unpack to (its size in the directory); a stream that goes past it is cut off, so a
+  // small archive cannot make the page fill its memory
+  function inflateRaw(data, limit) {
     if (typeof DecompressionStream !== 'function') {
       return Promise.reject(DataError('nozip', 'This browser cannot unpack zip files (no DecompressionStream). Use a current Chrome, Edge, Firefox or Safari.'));
     }
@@ -153,6 +192,10 @@
       return reader.read().then(function (r) {
         if (r.done) { return; }
         chunks.push(r.value); got += r.value.length;
+        if (limit !== undefined && got > limit) {
+          reader.cancel().catch(function () {});
+          throw DataError('corrupt', 'A file in the archive unpacks to more than the ' + fmt(limit) + ' bytes it says it has, so the archive is damaged or not what it seems.');
+        }
         return pump();
       });
     })().then(function () {
@@ -169,7 +212,7 @@
     var at = o + 30 + u16(dv, o + 26) + u16(dv, o + 28);
     if (at + en.csize > bytes.length) { return Promise.reject(DataError('truncated', what + ': ' + en.name + ' is cut off.')); }
     var raw = bytes.subarray(at, at + en.csize);
-    var got = en.method === 0 ? Promise.resolve(raw) : en.method === 8 ? inflateRaw(raw) :
+    var got = en.method === 0 ? Promise.resolve(raw) : en.method === 8 ? inflateRaw(raw, en.usize) :
       Promise.reject(DataError('nozip', what + ': ' + en.name + ' is packed in a way this page cannot read (method ' + en.method + ').'));
     return got.then(function (out) {
       if (out.length !== en.usize) { throw DataError('corrupt', what + ': ' + en.name + ' unpacked to ' + fmt(out.length) + ' bytes, not the ' + fmt(en.usize) + ' it should have.'); }
@@ -205,8 +248,24 @@
     return { ok: true, files: n, names: names };
   }
 
-  function known(size, sha) {
-    for (var i = 0; i < PAKS.length; i++) { if (PAKS[i].sha256 && PAKS[i].sha256 === sha && PAKS[i].size === size) { return PAKS[i]; } }
+  // The table's entry for a pak by its SHA-256 (with its size) or, where none is documented, its MD5.
+  function known(size, sha, md5hex) {
+    for (var i = 0; i < PAKS.length; i++) { if (PAKS[i].sha256 && sha && PAKS[i].sha256 === sha && PAKS[i].size === size) { return PAKS[i]; } }
+    for (var j = 0; j < PAKS.length; j++) { if (md5hex && PAKS[j].md5 === md5hex && (PAKS[j].size === null || PAKS[j].size === size)) { return PAKS[j]; } }
+    return null;
+  }
+  // What game a pak is for by what is in it: Capture the Flag, The Reckoning, Ground Zero, or the base game (its colormap).
+  // names: the lower case file names inspectPak found. null: nothing known (a mod's pak, say).
+  var CONTENT = [
+    ['ctf', ['maps/q2ctf1.bsp']],
+    ['xatrix', ['maps/xswamp.bsp', 'maps/xintell.bsp']],
+    ['rogue', ['maps/rmine1.bsp', 'maps/rhangar1.bsp']],
+    ['baseq2', ['pics/colormap.pcx']]
+  ];
+  function gameByContent(names) {
+    for (var i = 0; i < CONTENT.length; i++) {
+      if (CONTENT[i][1].some(function (n) { return names[n]; })) { return CONTENT[i][0]; }
+    }
     return null;
   }
 
@@ -363,6 +422,10 @@
   // Checks bytes against a declared { size, sha256 }: the size first (a short file is cut off), then the SHA-256.
   function checkDeclared(bytes, declared, what) {
     var size = bytes.length;
+    // fail closed: a config.js that does not give both the size and the SHA-256 gets nothing through
+    if (!declared || !(declared.size > 0) || !/^[0-9a-f]{64}$/i.test(String(declared.sha256 || ''))) {
+      return Promise.reject(DataError('config', what + ' cannot be used: this site\'s config.js does not give the size and the SHA-256 the file must have, so the page cannot check it. The site\'s owner needs to fix config.js.'));
+    }
     if (declared.size && size < declared.size) {
       return Promise.reject(DataError('truncated', what + ' is incomplete: only ' + fmt(size) + ' of the ' + fmt(declared.size) + ' bytes it should have. The download looks cut off.', { size: size }));
     }
@@ -394,6 +457,10 @@
   function loadDemo(cfg, hooks, progress) {
     progress = progress || noop;
     var what = 'The Quake II demo';
+    // fail closed, before anything is downloaded
+    if (!(cfg && cfg.size > 0) || !/^[0-9a-f]{64}$/i.test(String(cfg.sha256 || ''))) {
+      return checkDeclared(new Uint8Array(0), cfg, what);
+    }
     return getRecord('baseq2/pak0.pak', hooks).then(function (own) {
       // the player's own pak0.pak (an upload) stays: the demo is not fetched over it
       if (own && own.source !== 'demo') { return { fromCache: true, own: true }; }
@@ -413,6 +480,11 @@
       progress({ phase: 'check', text: 'Checking the demo...' });
       return checkDeclared(archive, cfg, what);
     }).then(function () {
+      return getRecord('baseq2/pak0.pak', hooks);
+    }).then(function (have) {
+      if (have && have.source !== 'demo') {
+        throw DataError('refused', 'Your own pak0.pak is already stored here, and the demo would replace it. Use "Forget my game data" first if you want the demo instead.');
+      }
       progress({ phase: 'unpack', text: 'Unpacking the demo...' });
       var entries = zipEntries(archive, what), todo = [];
       entries.forEach(function (en) {
@@ -442,28 +514,50 @@
 
   var GAME_SUB = { players: 1, video: 1, music: 1 };
   var PAK_EXT = /\.(pak|pk3|pkz|pk2)$/i;
+  var NAME_OK = /^[a-z0-9_.+ -]+$/;                   // the names the game's file system can use
+
+  // Whether a path has a game directory (baseq2, ctf, xatrix, rogue) as a folder in it.
+  function hasGameDir(rel) {
+    var parts = String(rel).replace(/\\/g, '/').split('/').filter(Boolean).map(function (p) { return p.toLowerCase(); });
+    for (var i = 0; i < parts.length - 1; i++) { if (own(GAME_DIRS, parts[i])) { return true; } }
+    return false;
+  }
 
   // Where a file of the player's goes, from its path in the folder or zip it came from: { path } or { skip: why }.
-  // A game directory in the path (baseq2, ctf, xatrix, rogue) says which game; without one the file is baseq2's.
+  // A game directory in the path (baseq2, ctf, xatrix, rogue) says which game; a pak in some other folder of a pick that
+  // has game directories is a mod's (action/pak0.pak stays action/pak0.pak). A pak without any folder, or in a folder of any
+  // name when the pick has no game directory at all, is "bare": addFiles says what game it is from its hash or content.
   // Only paks, players/, video/ and music/ are kept: the game's own program files, maps.lst and so on are not needed.
-  function targetFor(rel) {
+  // pickHasGameDir: whether any file of the pick has a game directory in its path (see hasGameDir).
+  function targetFor(rel, pickHasGameDir) {
     var parts = String(rel).replace(/\\/g, '/').split('/').filter(Boolean).map(function (p) { return p.toLowerCase(); });
     if (!parts.length || parts.some(function (p) { return p === '..' || p === '.'; })) { return { skip: 'a bad path' }; }
     var gi = -1;
-    for (var i = 0; i < parts.length - 1; i++) { if (GAME_DIRS[parts[i]]) { gi = i; break; } }
-    var dir = gi >= 0 ? parts[gi] : '', rest = gi >= 0 ? parts.slice(gi + 1) : parts;
-    if (gi < 0 && PAK_EXT.test(parts[parts.length - 1])) { rest = [parts[parts.length - 1]]; }    // a folder of any name holding paks
-    if (rest.length === 1) {
-      if (PAK_EXT.test(rest[0])) { return { dir: dir, path: (dir || '') + '/' + rest[0], pak: true }; }
-      return { skip: 'not Quake II data' };
+    for (var i = 0; i < parts.length - 1; i++) { if (own(GAME_DIRS, parts[i])) { gi = i; break; } }
+    var last = parts[parts.length - 1];
+    if (PAK_EXT.test(last)) {
+      if (!NAME_OK.test(last)) { return { skip: 'a name the game cannot use' }; }
+      if (gi >= 0) {
+        var rest = parts.slice(gi + 1);
+        if (rest.length !== 1) { return { skip: 'not Quake II data' }; }        // a pak in a folder below the game directory
+        return { dir: parts[gi], path: parts[gi] + '/' + last, pak: true };
+      }
+      if (pickHasGameDir && parts.length >= 2) {
+        var mod = parts[parts.length - 2];                                       // a mod's folder beside baseq2
+        if (!NAME_OK.test(mod) || mod.charAt(0) === '.' || own(GAME_SUB, mod)) { return { skip: 'a name the game cannot use' }; }
+        return { dir: mod, path: mod + '/' + last, pak: true, mod: true };
+      }
+      return { dir: '', path: last, pak: true, bare: true };
     }
+    var dir = gi >= 0 ? parts[gi] : '', rest2 = gi >= 0 ? parts.slice(gi + 1) : parts;
+    if (rest2.length === 1) { return { skip: 'not Quake II data' }; }
     var si = -1;
-    for (var k = 0; k < rest.length - 1; k++) { if (GAME_SUB[rest[k]]) { si = k; break; } }
+    for (var k = 0; k < rest2.length - 1; k++) { if (own(GAME_SUB, rest2[k])) { si = k; break; } }
     if (si >= 0 && (gi >= 0 || si <= 1)) {
-      var sub = rest.slice(si);
+      var sub = rest2.slice(si);
       if (sub[0] === 'music' && !/\.(ogg|wav)$/i.test(sub[sub.length - 1])) { return { skip: 'not music' }; }
-      if (sub.some(function (p) { return !/^[a-z0-9_.+ -]+$/.test(p); })) { return { skip: 'a name the game cannot use' }; }
-      return { dir: dir, path: (dir || '') + '/' + sub.join('/'), pak: false };
+      if (sub.some(function (p) { return !NAME_OK.test(p); })) { return { skip: 'a name the game cannot use' }; }
+      return { dir: dir, path: (dir || 'baseq2') + '/' + sub.join('/'), pak: false };
     }
     return { skip: 'not Quake II data' };
   }
@@ -518,58 +612,87 @@
     return Promise.all(entries.map(function (e) { return walk(e, ''); })).then(function () { return out; });
   }
 
-  function pakGame(dir) { return GAME_DIRS[dir] || dir; }
+  function pakGame(dir) { return own(GAME_DIRS, dir) ? GAME_DIRS[dir] : dir; }
   function nameList(a, max) { return a.slice(0, max || 3).join(', ') + (a.length > (max || 3) ? ' and ' + (a.length - (max || 3)) + ' more' : ''); }
+  var BARE = 'a Quake II pak (not in this page\'s table of known files)';
 
   // Stores what in items is Quake II data. Resolves { stored: [{ path, size, what }], skipped (count), problems: [text] } or
-  // rejects with a DataError (nothing stored for nopak0 / wrongfile).
+  // rejects with a DataError (nothing stored for nopak0 / wrongfile / toobig).
   function addFiles(items, hooks, progress) {
     progress = progress || noop;
     var plan = [], skipped = 0, skippedNames = [], problems = [];
+    var pickHasGameDir = items.some(function (it) { return hasGameDir(it.rel); });
     items.forEach(function (it) {
-      var t = targetFor(it.rel);
+      var t = targetFor(it.rel, pickHasGameDir);
       if (t.skip) { skipped++; if (skippedNames.length < 4) { skippedNames.push(it.rel.split('/').pop()); } return; }
       plan.push({ it: it, t: t });
     });
     // pak0 first, so that a full disk leaves the most useful file
-    plan.sort(function (a, b) { return (/\/pak0\./.test(b.t.path) ? 1 : 0) - (/\/pak0\./.test(a.t.path) ? 1 : 0); });
+    plan.sort(function (a, b) { return (/(^|\/)pak0\./.test(b.t.path) ? 1 : 0) - (/(^|\/)pak0\./.test(a.t.path) ? 1 : 0); });
     if (!plan.length) {
       return Promise.reject(DataError('wrongfile', 'None of these ' + (items.length === 1 ? 'is' : items.length + ' files is') + ' Quake II data' +
         (skippedNames.length ? ' (' + nameList(skippedNames) + ')' : '') + '. Pick the Quake II folder (or its baseq2 folder), the .pak files (pak0.pak is the one the game needs), or a .zip that holds them.'));
     }
+    var total = plan.reduce(function (n, step) { return n + (step.it.size || 0); }, 0);
+    if (total > MAX_UNPACKED) {
+      return Promise.reject(DataError('toobig', 'These files add up to ' + mb(total) + ', more than this page unpacks in one go (' + mb(MAX_UNPACKED) + '). Pick only the baseq2 folder, or pak0.pak itself.'));
+    }
     var stored = [];
-        var seq = plan.reduce(function (p, step, i) {
+    var seq = plan.reduce(function (p, step, i) {
       return p.then(function () {
-        var it = step.it, t = step.t;
+        var it = step.it, t = step.t, base = it.rel.split('/').pop();
         progress({ phase: 'store', done: i, total: plan.length, text: 'Reading ' + t.path + ' (' + (i + 1) + ' of ' + plan.length + ')...' });
         return it.read().then(function (bytes) {
-          var path = t.path, kind = 'file';
-          var next = Promise.resolve();
+          var path = t.path, kind = 'file', hex = null, gate = Promise.resolve(true);
           if (t.pak && /\.pak$/i.test(path)) {
             var chk = inspectPak(bytes);
-            if (!chk.ok) { problems.push(it.rel.split('/').pop() + ' is not a usable Quake II pak: ' + chk.why + '.'); return; }
-            next = sha256(bytes).then(function (hex) {
-              var k = known(bytes.length, hex);
-              if (k) { path = k.path; kind = k.game; }
-              else if (!t.dir) {
+            if (!chk.ok) { problems.push(base + ' is not a usable Quake II pak: ' + chk.why + '.'); return; }
+            gate = sha256(bytes).then(function (sha) {
+              hex = sha;
+              // the MD5 only where the SHA-256 knows nothing and the pak could be a retail one: it takes a moment on a big file
+              var k = known(bytes.length, sha) || (bytes.length >= 1048576 ? known(bytes.length, sha, md5(bytes)) : null);
+              if (k) { path = k.path; kind = k.game; return true; }
+              if (t.bare) {
                 // a bare pak: the game it belongs to, from what is in it
-                path = (chk.names['maps/q2ctf1.bsp'] ? 'ctf' : 'baseq2') + '/' + path.replace(/^\//, '');
-                kind = 'a Quake II pak (not in this page\'s table of known files)';
+                var game = gameByContent(chk.names);
+                // only pak0.pak is the game's foundation: another bare pak (pak1.pak, pak2.pak) adds to baseq2 as it always did
+                if (!game && !/^pak0\./i.test(base)) { game = 'baseq2'; }
+                if (!game) {
+                  problems.push(base + ' was not kept: it is not a Quake II pak this page knows, and it has no folder to say which game it is for. ' +
+                    'If it belongs to a mod, put it in a folder named after the mod, next to baseq2.');
+                  return false;
+                }
+                path = game + '/' + path;
+                kind = BARE;
+                if (path === 'baseq2/pak0.pak') {
+                  // never replace what is kept (the demo, an earlier pick) without the player asking
+                  return getRecord(path, hooks).then(function (have) {
+                    if (have && have.source !== 'demo') {
+                      problems.push(base + ' was not kept: baseq2/pak0.pak is already stored (from ' + (have.source === 'point320' ? 'the 3.20 files' : 'your files') +
+                        ') and this one is not a pak0.pak the page knows. Use "Forget my game data" first if you want to replace it.');
+                      return false;
+                    }
+                    return true;
+                  });
+                }
+              } else if (t.mod) {
+                kind = 'a pak of the mod ' + t.dir;
               } else { kind = 'a pak in ' + pakGame(t.dir) + '\'s folder (not in this page\'s table of known files)'; }
-              return hex;
+              return true;
             });
           } else if (t.pak) {
             // .pk3 / .pkz / .pk2: a zip
-            try { zipEntries(bytes, it.rel.split('/').pop()); } catch (e) { problems.push(it.rel.split('/').pop() + ' is not a usable pk3 file (a zip archive): it may be cut off or damaged.'); return; }
-            if (!t.dir) { path = 'baseq2/' + path.replace(/^\//, ''); }
-          } else if (!t.dir) { path = 'baseq2/' + path.replace(/^\//, ''); }
-          return next.then(function (hex) {
+            try { zipEntries(bytes, base); } catch (e) { problems.push(base + ' is not a usable pk3 file (a zip archive): it may be cut off or damaged.'); return; }
+            if (t.bare) { path = 'baseq2/' + path; }
+          }
+          return gate.then(function (ok) {
+            if (!ok) { return; }
             // lower case names: the game's data directory is case-sensitive, and installs differ in case
             path = path.replace(/^\/+/, '').toLowerCase();
             return putRecord(path, bytes, 'upload', hooks, hex ? { sha256: hex } : null).then(function () {
               stored.push({ path: path, size: bytes.length, what: kind });
             }, function (e) {
-              return storageError(e, 'these files (' + it.rel.split('/').pop() + ' needs ' + mb(bytes.length) + ')').then(function (err) { err.stored = stored.slice(); throw err; });
+              return storageError(e, 'these files (' + base + ' needs ' + mb(bytes.length) + ')').then(function (err) { err.stored = stored.slice(); throw err; });
             });
           });
         });
@@ -661,8 +784,8 @@
   window.Q2Data = {
     loadDemo: loadDemo, addDemo: fromArchive, addFiles: addFiles, addPoint320: addPoint320, collect: collect, filesOfDrop: filesOfDrop,
     install: install, list: list, forgetAll: forgetAll, askPersistent: askPersistent, getRecord: getRecord,
-    sha256: sha256, sha256js: sha256js, crc32: crc32, inspectPak: inspectPak, targetFor: targetFor, mb: mb, fmt: fmt,
+    sha256: sha256, sha256js: sha256js, md5: md5, known: known, gameByContent: gameByContent, crc32: crc32, inspectPak: inspectPak, targetFor: targetFor, mb: mb, fmt: fmt,
     zip: { entries: zipEntries, extract: extract }, isVolatile: function () { return volatileStore; }, DataError: DataError, describe: describe,
-    errorKinds: ['http', 'network', 'truncated', 'size', 'corrupt', 'nozip', 'nopak0', 'wrongfile', 'quota', 'storage', 'cancelled']
+    errorKinds: ['http', 'network', 'truncated', 'size', 'corrupt', 'nozip', 'nopak0', 'wrongfile', 'quota', 'storage', 'toobig', 'config', 'refused', 'cancelled']
   };
 })();

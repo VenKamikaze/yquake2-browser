@@ -438,7 +438,8 @@ CL_RequestNextDownload(void)
 
 #ifdef __EMSCRIPTEN__
 	/* the host's map is not in this page's data (and was not sent: it
-	   is in the host's pak, or the host sends no maps) */
+	   is in one of id's paks, which are never sent, or the host sends no
+	   maps) */
 	if (Sys_WebMapMissing(cl.configstrings[CS_MODELS + 1]))
 	{
 		Com_Error(ERR_DROP, "The host plays %s: this page's game data does not have it",

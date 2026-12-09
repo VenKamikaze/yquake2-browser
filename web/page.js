@@ -675,6 +675,11 @@
         if (type === 'keydown' && !e.repeat) { toggleFullscreen(); }
         return;
       }
+      // typing in one of the page's own fields (the name, the invite link) is the page's, not the game's: while the game
+      // has the keyboard that is the canvas
+      var t = e.target;
+      // (and the game never sees those keys: SDL would take them and stop their default, so the field stays empty)
+      if (t && t !== canvas && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) { e.stopImmediatePropagation(); return; }
       if (type !== 'keypress' && browserKey(e)) { e.stopImmediatePropagation(); return; }
       if (type === 'keydown' && GAME_KEYS.test(e.code)) { e.preventDefault(); }
       if (type === 'keypress' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); }

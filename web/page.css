@@ -265,7 +265,7 @@ body.dragging::before {
 }
 #point320links { padding-left: 1.2rem; }
 #point320facts { color: var(--mute); font-size: 0.9rem; overflow-wrap: anywhere; }
-#datamsg { color: var(--bone); border-left: 4px solid var(--amber); padding-left: 0.7rem; }
+#datamsg, #databusy { color: var(--bone); border-left: 4px solid var(--amber); padding-left: 0.7rem; }
 #dataerr { color: #ffd2c4; background: rgba(162, 68, 31, 0.28); border-left: 4px solid var(--alarm); padding: 0.5rem 0.8rem; }
 #datavolatile { color: var(--alarm); }
 .row { display: flex; flex-wrap: wrap; gap: 0.2rem; margin: 0.6rem 0 0; }

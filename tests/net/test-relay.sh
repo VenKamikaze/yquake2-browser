@@ -39,7 +39,7 @@
 #              has dropped it, the next joiner gets its 10.0.0.N and still
 #              gets client_connect at once (joiners use a random port)
 #   downloads  a relay player asks q2ded for files: one from an id pak found by
-#              its SHA-256 (the demo's pak0 under another name) and one from
+#              its hash (the demo's pak0 under another name) and one from
 #              a generated baseq2/pak1.pak (id's name) are refused ("Not
 #              sending ..."); one from a third party's pak and a loose file
 #              are sent; plain UDP players get all of them, as before
@@ -281,16 +281,20 @@ downloads_case() {
 	head -c 3000 /dev/urandom > "$home/$loose"
 	# (b) a generated stand-in with id's name pak1.pak in an id game directory
 	python3 "$root/tests/net/mkpak.py" "$home/pak1.pak" "$idfile=3000"
-	# (a) the demo's pak0 under another name: only its SHA-256 says whose it is
+	# (a) the demo's pak0 under another name: only its hash (MD5 first, then SHA-256) says whose it is
+	# loose id data (cinematics, music) in the server's game directory
+	mkdir -p "$home/video" "$home/music"
+	head -c 3000 /dev/urandom > "$home/video/ntro.cin"
+	head -c 3000 /dev/urandom > "$home/music/track02.ogg"
 	cp "$q2_data/baseq2/pak0.pak" "$home/renamed-demo.pak"
 	# a third party's pak (no id name, no id hash): its files are sent
-	python3 "$root/tests/net/mkpak.py" "$home/thirdparty.pak" "$thirdfile=3000"
+	python3 "$root/tests/net/mkpak.py" "$home/thirdparty.pak" "$thirdfile=1500000"
 	host_room downloads || return
 	t_probe downloads-pak --relay "$R" --timeout 10 --connect --download "$pakfile" "room:$code"
 	t_check "downloads: a relay player is refused a file from a renamed copy of the demo pak0 (by hash)" \
 		has "$probe_out" "^probe: download $pakfile: refused$"
-	t_check "downloads: the server says why: the file is in renamed-demo.pak, whose SHA-256 is an id pak's" \
-		has "$sd/out.txt" "^Not sending $pakfile to q2probe: it is in .*renamed-demo\\.pak, an id Software pak \\(its SHA-256 is that of an id pak\\)"
+	t_check "downloads: the server says why: the file is in renamed-demo.pak, whose MD5 is an id pak's" \
+		has "$sd/out.txt" "^Not sending $pakfile to q2probe: it is in .*renamed-demo\\.pak, an id Software pak \\(its MD5 is that of an id pak\\)"
 	t_probe downloads-id --relay "$R" --timeout 10 --connect --download "$idfile" "room:$code"
 	t_check "downloads: a relay player is refused a file from a stand-in baseq2/pak1.pak (by name)" \
 		has "$probe_out" "^probe: download $idfile: refused$"
@@ -302,14 +306,25 @@ downloads_case() {
 	t_probe downloads-loose --relay "$R" --timeout 10 --connect --download "$loose" "room:$code"
 	t_check "downloads: a loose file is sent to a relay player" \
 		has "$probe_out" "^probe: download $loose: sent, 1024 bytes in the first chunk"
-	t_probe downloads-udp --timeout 10 --connect --download "$pakfile" udp:127.0.0.1:27910
+	t_probe downloads-video --relay "$R" --timeout 10 --connect --download video/ntro.cin "room:$code"
+	t_check "downloads: a relay player is refused a loose video/ file" \
+		has "$probe_out" "^probe: download video/ntro.cin: refused$"
+	t_probe downloads-music --relay "$R" --timeout 10 --connect --download music/track02.ogg "room:$code"
+	t_check "downloads: a relay player is refused a loose music/ file" \
+		has "$probe_out" "^probe: download music/track02.ogg: refused$"
+	t_check "downloads: the server says why for video and music" \
+		has "$sd/out.txt" "^Not sending music/track02.ogg to q2probe: video and music files are never sent to relay players"
+	t_probe downloads-udp-video --timeout 10 --connect --download video/ntro.cin udp:127.0.0.1:27910
+	t_check "downloads: a plain UDP player still gets a loose video/ file" \
+		has "$probe_out" "^probe: download video/ntro.cin: sent, [0-9]+ bytes in the first chunk"
+	t_probe downloads-udp --timeout 10 --connect --connect --download "$pakfile" udp:127.0.0.1:27910
 	t_check "downloads: a plain UDP player still gets the file from the pak" \
 		has "$probe_out" "^probe: download $pakfile: sent, [0-9]+ bytes in the first chunk"
 	t_probe downloads-udp-id --timeout 10 --connect --download "$idfile" udp:127.0.0.1:27910
 	t_check "downloads: a plain UDP player still gets the file from the id-named pak" \
 		has "$probe_out" "^probe: download $idfile: sent, [0-9]+ bytes in the first chunk"
-	t_check "downloads: the server refused exactly the two id-pak files, to the relay player" \
-		test "$(grep -ac '^Not sending' "$sd/out.txt")" = 2
+	t_check "downloads: the server refused exactly the two id-pak files and the video and music file, to the relay player" \
+		test "$(grep -ac '^Not sending' "$sd/out.txt")" = 4
 	stop_server downloads
 	t_stop_pid "$relay_pid"
 }

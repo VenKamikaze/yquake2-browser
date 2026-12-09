@@ -7,7 +7,7 @@
 //   doc/020_installation.md           the MD5 sums of the retail and addon paks (the only retail sums documented)
 //   doc/browser-port/PLAN.md          the 3.20 point release's size, SHA-256 and the sizes of its three paks
 //   web/config.js                     the demo and the point release as the page is told about them
-//   src/common/filesystem.c           the server's table of id paks (fs_id_hashes, fs_id_names)
+//   src/common/filesystem.c           the server's table of id paks (fs_id_hashes, fs_id_md5, fs_id_names)
 // With testdata/ present the demo's pak0 and archive are hashed for real. Retail hashes are never checked against files:
 // there are none here, and nothing is invented for them (their SHA-256 stays null in the table).
 'use strict';
@@ -74,6 +74,10 @@ const hashed = PAKS.filter((p) => p.sha256);
 check(cTable.length === hashed.length && hashed.every((p) => cTable.some((c) => c.sha256 === p.sha256 && c.size === p.size)),
   `filesystem.c's fs_id_hashes (${cTable.length}) are exactly the table's hashed paks (${hashed.length})`);
 check(cTable.every((c) => hashed.some((p) => c.what.endsWith(p.path))), 'each entry names its path in its comment text');
+const cMd5 = [...fsc.matchAll(/\{"([^"]+)", "([0-9a-f]{32})"\}/g)].map((m) => ({ what: m[1], md5: m[2] }));
+check(cMd5.length === PAKS.length && PAKS.every((p) => cMd5.some((c) => c.md5 === p.md5 && c.what.endsWith(p.path))),
+  `filesystem.c's fs_id_md5 (${cMd5.length}) are exactly the table's MD5 sums (${PAKS.length}), each with its path`);
+check(PAKS.filter((p) => p.sha256 === null).every((p) => cMd5.some((c) => c.md5 === p.md5)), 'the retail, xatrix and rogue paks (no SHA-256 documented) are known to the server by their MD5');
 const cNames = [...fsc.matchAll(/\{"(baseq2|ctf|xatrix|rogue)", "(pak\d\.pak)"\}/g)].map((m) => `${m[1]}/${m[2]}`);
 check(['baseq2/pak0.pak', 'baseq2/pak1.pak', 'baseq2/pak2.pak', 'ctf/pak0.pak', 'xatrix/pak0.pak', 'rogue/pak0.pak'].every((n) => cNames.includes(n)) && cNames.length === 6,
   `filesystem.c's id names are baseq2 pak0-2, ctf, xatrix, rogue pak0 (${cNames.join(' ')})`);

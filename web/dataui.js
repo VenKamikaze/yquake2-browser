@@ -18,7 +18,8 @@
   var $ = function (id) { return document.getElementById(id); };
   var cfg = null;
   var busy = false;
-  window.q2Data = { busy: false, last: null, kept: [], persisted: null };
+  // seq counts the finished operations (a pick or a drop): a test waits for it to change instead of reading what an earlier one left
+  window.q2Data = { busy: false, seq: 0, last: null, kept: [], persisted: null };
 
   function setText(id, text) { var e = $(id); if (e && e.textContent !== text) { e.textContent = text; } }
 
@@ -150,7 +151,8 @@
   }
 
   function handle(files) {
-    if (busy || !files || !files.length) { return Promise.resolve(); }
+    if (!files || !files.length) { return Promise.resolve(); }
+    if (busy) { notBusyYet(); return Promise.resolve(); }
     if (cfg.running()) { return Promise.resolve(); }
     clearMessages();
     setBusy(true);
@@ -180,7 +182,17 @@
         if (summaries.length) { say(summaries.join(' ')); window.q2Data.last = window.q2Data.last || { ok: true, kind: 'added', text: summaries.join(' ') }; }
         return D.askPersistent().then(function (g) { window.q2Data.persisted = g; });
       });
-    }).then(function () { setBusy(false); return refresh(); }, function (e) { fail(e); setBusy(false); });
+    }).then(function () { setBusy(false); return refresh(); }, function (e) { fail(e); setBusy(false); }).then(function () { window.q2Data.seq++; });
+  }
+
+  // Files dropped or picked while the last ones are still being taken in: said, not ignored.
+  var busyTimer = 0;
+  function notBusyYet() {
+    setText('databusy', 'Still taking in the last files. Drop these again when that is done.');
+    $('databusy').hidden = false;
+    window.q2Data.busyNotices = (window.q2Data.busyNotices || 0) + 1;
+    clearTimeout(busyTimer);
+    busyTimer = setTimeout(function () { $('databusy').hidden = true; }, 6000);
   }
 
   function bind() {
@@ -198,11 +210,13 @@
     function allowed() { return !cfg.running() && !busy; }
     document.addEventListener('dragenter', function (e) { if (allowed() && hasFiles(e)) { depth++; document.body.classList.add('dragging'); } });
     document.addEventListener('dragleave', function () { depth = Math.max(0, depth - 1); if (!depth) { document.body.classList.remove('dragging'); } });
-    document.addEventListener('dragover', function (e) { if (allowed() && hasFiles(e)) { e.preventDefault(); } });
+    // a file dropped anywhere is never opened by the browser itself (that would leave the page, and the game)
+    document.addEventListener('dragover', function (e) { if (hasFiles(e)) { e.preventDefault(); } });
     document.addEventListener('drop', function (e) {
       depth = 0; document.body.classList.remove('dragging');
       if (!hasFiles(e)) { return; }
       e.preventDefault();
+      if (busy) { notBusyYet(); return; }
       if (!allowed()) { return; }
       D.filesOfDrop(e.dataTransfer).then(handle);
     });

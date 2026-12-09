@@ -41,6 +41,7 @@ function makePak(files) {
 
 // A zip of entries { name: Buffer|number }, deflated (or stored with {store:true}). stub: bytes put in front, as a
 // self-extracting program is; the offsets then stay relative to the zip's own start (the other kind of .exe).
+// opts.usize: { name: n } writes n as that entry's size in the directory whatever it really is (a zip bomb stand-in).
 function makeZip(entries, opts) {
   opts = opts || {};
   const stub = opts.stub || Buffer.alloc(0);
@@ -54,10 +55,11 @@ function makeZip(entries, opts) {
     const nm = Buffer.from(name, 'latin1');
     const lh = Buffer.alloc(30);
     lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(method, 8);
-    lh.writeUInt32LE(crc, 14); lh.writeUInt32LE(comp.length, 18); lh.writeUInt32LE(data.length, 22); lh.writeUInt16LE(nm.length, 26);
+    const usize = opts.usize && opts.usize[name] !== undefined ? opts.usize[name] : data.length;      // a lie, for the tests of bombs
+    lh.writeUInt32LE(crc, 14); lh.writeUInt32LE(comp.length, 18); lh.writeUInt32LE(usize, 22); lh.writeUInt16LE(nm.length, 26);
     const ch = Buffer.alloc(46);
     ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(method, 10);
-    ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(comp.length, 20); ch.writeUInt32LE(data.length, 24); ch.writeUInt16LE(nm.length, 28);
+    ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(comp.length, 20); ch.writeUInt32LE(usize, 24); ch.writeUInt16LE(nm.length, 28);
     ch.writeUInt32LE(off + (opts.absolute ? stub.length : 0), 42);
     parts.push(lh, nm, comp);
     central.push(ch, nm);

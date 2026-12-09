@@ -1,5 +1,8 @@
 /*
- * SHA-256 (FIPS 180-4), public domain. See header/sha256.h.
+ * SPDX-License-Identifier: CC0-1.0
+ *
+ * SHA-256 (FIPS 180-4). Public domain: written for this repository from the
+ * specification, no rights reserved. See header/sha256.h.
  */
 
 #include <string.h>

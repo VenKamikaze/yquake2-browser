@@ -32,6 +32,7 @@
 #include "header/common.h"
 #include "header/glob.h"
 #include "header/sha256.h"
+#include "header/md5.h"
 
 #ifdef USE_SYSTEM_MINIZIP
 #include <minizip/unzip.h>
@@ -425,30 +426,36 @@ FS_PackQuickSearch(const fsPack_t *pak, const char *name)
  * relay room (SV_BeginDownload_f; doc/browser-port/playing-online.md).
  *
  * A pack is one of id's if
- *  (a) its SHA-256 is in fs_id_hashes below, whatever the file is called or
- *      wherever it lies, or
+ *  (a) its MD5 is in fs_id_md5 or its SHA-256 is in fs_id_hashes below,
+ *      whatever the file is called or wherever it lies, or
  *  (b) it has an id name in an id game directory (fs_id_names): this catches
- *      versions nobody hashed here, and retail paks whose SHA-256 this table
- *      does not have.
+ *      versions nobody hashed here.
  * Anything else is a third party's: its files are sent.
  *
- * The hash is taken on the first question about a pack and kept in the pack
- * (idState), never at startup: hashing a retail pak0 (180 MB) takes a while.
- * A pack whose size matches no entry is not read at all.
+ * The hashes are taken on the first question about a pack and kept in the
+ * pack (idState), never at startup: hashing a retail pak0 (180 MB) takes a
+ * moment (in the browser the frame that asks stalls for it, once per pak).
+ * Only packs that can match are read: those of a size in fs_id_hashes (for
+ * the SHA-256) and those of FS_ID_MD5_MINSIZE or more (for the MD5: the
+ * retail paks' sizes are not documented, but none is small). A pack that
+ * cannot be read to the end is treated as id's: when in doubt, not sent.
  *
  * The values are those of web/gamedata.js (tests/web/gamedata-table.js checks
- * the two tables against each other and against doc/020_installation.md, which
- * lists only MD5 sums). pak1, pak2 and ctf/pak0 of the 3.20 point release were
+ * the tables against each other and against doc/020_installation.md, which
+ * lists the MD5 sums). pak1, pak2 and ctf/pak0 of the 3.20 point release were
  * hashed from q2-3.20-x86-full-ctf.exe (SHA-256 f82197c8...488baa) after their
  * MD5 sums matched doc/020_installation.md. No SHA-256 of the retail baseq2
  * pak0 (any version), of xatrix/pak0 or rogue/pak0 is documented anywhere
- * reliable, so none is invented here: those are recognised by name only (the
- * addons' hashes are to be added in C8).
+ * reliable, so none is invented here: those are recognised by their MD5 and by
+ * name.
  *
- * TO EXTEND: add a line to fs_id_hashes (size in bytes, SHA-256 as 64 lower
- * case hex digits, a comment saying where it comes from) and to
+ * TO EXTEND: add a line to fs_id_md5 (the MD5 as 32 lower case hex digits)
+ * and/or fs_id_hashes (size in bytes, SHA-256 as 64 lower case hex digits),
+ * each with a comment saying where it comes from, and the same to
  * web/gamedata.js; names go in fs_id_names.
  */
+#define FS_ID_MD5_MINSIZE (1024L * 1024L)
+
 static const struct
 {
 	const char *what;
@@ -463,7 +470,23 @@ static const struct
 		"cb88d584ef939d08e24433a6cf86274737303fac2bbd94415927a75e6b269dd8"},
 	{"3.20 ctf/pak0.pak", 12101005,
 		"04b4aab58c68a39f6ee59c47460f2c4e1bb9e4821d07df3f949d7706c919e16a"},
-	/* EXTEND HERE: xatrix/pak0.pak and rogue/pak0.pak (C8), further versions */
+	/* EXTEND HERE: further versions */
+};
+
+/* MD5 sums of doc/020_installation.md (the demo's also of scripts/fetch-test-data.sh) */
+static const struct
+{
+	const char *what;
+	const char *md5;
+} fs_id_md5[] = {
+	{"demo 3.14 baseq2/pak0.pak", "27d77240466ec4f3253256832b54db8a"},
+	{"retail baseq2/pak0.pak", "1ec55a724dc3109fd50dde71ab581d70"},
+	{"3.20 baseq2/pak1.pak", "42663ea709b7cd3eb9b634b36cfecb1a"},
+	{"3.20 baseq2/pak2.pak", "c8217cc5557b672a87fc210c2347d98d"},
+	{"3.20 ctf/pak0.pak", "1f6bd3d4c08f7ed8c037b12fcffd2eb5"},
+	{"The Reckoning xatrix/pak0.pak", "f5e7b04f7d6b9530c59c5e1daa873b51"},
+	{"Ground Zero rogue/pak0.pak", "5e2ecbe9287152a1e6e0d77b3f47dcb2"},
+	/* EXTEND HERE: further versions */
 };
 
 static const struct
@@ -479,11 +502,33 @@ static const struct
 	{"rogue", "pak0.pak"},
 };
 
-/* The SHA-256 of a whole file as hex, or false. */
-static qboolean
-FS_FileSHA256(const char *path, char hex[65])
+/* The size of a file, or -1. */
+static long
+FS_FileSize(const char *path)
 {
-	sha256_ctx_t ctx;
+	long size = -1;
+	FILE *f = Q_fopen(path, "rb");
+
+	if (f)
+	{
+		if (fseek(f, 0, SEEK_END) == 0)
+		{
+			size = ftell(f);
+		}
+
+		fclose(f);
+	}
+
+	return size;
+}
+
+/* The SHA-256 and the MD5 of a whole file (either may be skipped) as hex,
+   or false if it can't be read to its end. */
+static qboolean
+FS_FileHashes(const char *path, char sha_hex[65], char md5_hex[33])
+{
+	sha256_ctx_t sha;
+	md5_ctx_t md5;
 	uint8_t digest[32];
 	static uint8_t buf[65536];
 	size_t n;
@@ -494,11 +539,20 @@ FS_FileSHA256(const char *path, char hex[65])
 		return false;
 	}
 
-	SHA256_Init(&ctx);
+	SHA256_Init(&sha);
+	MD5_Init(&md5);
 
 	while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
 	{
-		SHA256_Update(&ctx, buf, n);
+		if (sha_hex)
+		{
+			SHA256_Update(&sha, buf, n);
+		}
+
+		if (md5_hex)
+		{
+			MD5_Update(&md5, buf, n);
+		}
 	}
 
 	n = ferror(f);
@@ -509,26 +563,37 @@ FS_FileSHA256(const char *path, char hex[65])
 		return false;
 	}
 
-	SHA256_Final(&ctx, digest);
-	SHA256_Hex(digest, hex);
+	if (sha_hex)
+	{
+		SHA256_Final(&sha, digest);
+		SHA256_Hex(digest, sha_hex);
+	}
+
+	if (md5_hex)
+	{
+		MD5_Final(&md5, digest);
+		MD5_Hex(digest, md5_hex);
+	}
 
 	return true;
 }
 
+/* idState: 0 not asked yet, 1 an id name, 2 an id SHA-256, 3 not an id pak,
+   4 could not be read (treated as id's), 5 an id MD5. */
 static qboolean
 FS_PackIsId(fsPack_t *pack)
 {
 	const char *file, *dir, *p;
 	char dirname[MAX_QPATH];
 	size_t i, n;
-	long size = -1;
+	long size;
+	qboolean want_sha = false, want_md5;
+	char sha_hex[65], md5_hex[33];
 
 	if (pack->idState)
 	{
 		return pack->idState != 3;
 	}
-
-	pack->idState = 3;
 
 	/* (b) the name: the last two parts of the path, DIR/FILE */
 	file = pack->name;
@@ -541,19 +606,26 @@ FS_PackIsId(fsPack_t *pack)
 		}
 	}
 
+	/* dir is the part before the last separator, from the one before that */
 	dir = pack->name;
+	n = 0;
 
-	for (p = pack->name; p < file - 1; p++)
+	if (file > pack->name)
 	{
-		if (*p == '/' || *p == '\\')
+		const char *end = file - 1; /* the last separator */
+
+		for (p = pack->name; p < end; p++)
 		{
-			dir = p + 1;
+			if (*p == '/' || *p == '\\')
+			{
+				dir = p + 1;
+			}
 		}
+
+		n = (size_t)(end - dir);
 	}
 
-	n = (size_t)(file - 1 - dir);
-
-	if (file > pack->name && n > 0 && n < sizeof(dirname))
+	if (n > 0 && n < sizeof(dirname))
 	{
 		memcpy(dirname, dir, n);
 		dirname[n] = '\0';
@@ -569,42 +641,62 @@ FS_PackIsId(fsPack_t *pack)
 		}
 	}
 
-	/* (a) the hash, only if the size is one a known pak has */
+	/* (a) the hashes, only of a pack that can match */
+	size = FS_FileSize(pack->name);
+
+	if (size < 0)
 	{
-		FILE *f = Q_fopen(pack->name, "rb");
-
-		if (f)
-		{
-			if (fseek(f, 0, SEEK_END) == 0)
-			{
-				size = ftell(f);
-			}
-
-			fclose(f);
-		}
+		pack->idState = 4;
+		return true;
 	}
 
 	for (i = 0; i < sizeof(fs_id_hashes) / sizeof(fs_id_hashes[0]); i++)
 	{
-		char hex[65];
-
-		if (fs_id_hashes[i].size != size)
+		if (fs_id_hashes[i].size == size)
 		{
-			continue;
-		}
-
-		if (!FS_FileSHA256(pack->name, hex))
-		{
-			break;
-		}
-
-		if (!strcmp(hex, fs_id_hashes[i].sha256))
-		{
-			pack->idState = 2;
-			return true;
+			want_sha = true;
 		}
 	}
 
+	want_md5 = size >= FS_ID_MD5_MINSIZE;
+
+	if (!want_sha && !want_md5)
+	{
+		pack->idState = 3;
+		return false;
+	}
+
+	if (!FS_FileHashes(pack->name, want_sha ? sha_hex : NULL, want_md5 ? md5_hex : NULL))
+	{
+		pack->idState = 4;
+		return true;
+	}
+
+	if (want_md5)
+	{
+		for (i = 0; i < sizeof(fs_id_md5) / sizeof(fs_id_md5[0]); i++)
+		{
+			if (!strcmp(md5_hex, fs_id_md5[i].md5))
+			{
+				pack->idState = 5;
+				return true;
+			}
+		}
+	}
+
+	if (want_sha)
+	{
+		for (i = 0; i < sizeof(fs_id_hashes) / sizeof(fs_id_hashes[0]); i++)
+		{
+			if (fs_id_hashes[i].size == size && !strcmp(sha_hex, fs_id_hashes[i].sha256))
+			{
+				pack->idState = 2;
+				return true;
+			}
+		}
+	}
+
+	pack->idState = 3;
 	return false;
 }
 
@@ -633,8 +725,21 @@ FS_LastFileFromIdPak(const char **name, const char **why)
 
 	if (why)
 	{
-		*why = (file_pack->idState == 1) ? "it has id's name for a pak in an id game directory" :
-				"its SHA-256 is that of an id pak";
+		switch (file_pack->idState)
+		{
+			case 1:
+				*why = "it has id's name for a pak in an id game directory";
+				break;
+			case 2:
+				*why = "its SHA-256 is that of an id pak";
+				break;
+			case 5:
+				*why = "its MD5 is that of an id pak";
+				break;
+			default:
+				*why = "it could not be read to check it, so it is treated as an id pak";
+				break;
+		}
 	}
 
 	return true;
@@ -654,6 +759,12 @@ FS_FOpenFile(const char *rawname, fileHandle_t *f, qboolean gamedir_only)
 	int input, output;
 
 	*f = 0;
+
+	/* Whatever fails below, the answers about "the last file" are not
+	   those of an earlier one (SV_BeginDownload_f reads them). */
+	file_from_protected_pak = false;
+	file_from_pak = false;
+	file_pack = NULL;
 
 	// Remove self references and empty dirs from the requested path.
 	// ZIPs and PAKs don't support them, but they may be hardcoded in
@@ -713,9 +824,6 @@ FS_FOpenFile(const char *rawname, fileHandle_t *f, qboolean gamedir_only)
 		output++;
 	}
 
-	file_from_protected_pak = false;
-	file_from_pak = false;
-	file_pack = NULL;
 	handle = FS_HandleForFile(name, f);
 	Q_strlcpy(handle->name, name, sizeof(handle->name));
 	handle->mode = FS_READ;

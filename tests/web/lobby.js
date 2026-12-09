@@ -552,6 +552,13 @@ async function failures() {
     await a.cmd('cmd download models/items/armor/body/tris.md2');
     check(!!(await host.waitOut(/^Not sending models\/items\/armor\/body\/tris\.md2 to Anna: it is in .*an id Software pak/m, 5000)), 'a file from a pak is never sent: the host refuses it');
     check(!!(await a.waitOut(/^Server does not have this file\.$/m, 5000)), '... and the joiner is told it does not have it');
+    // loose files in the page's data directory came from the player's id data (the demo's players/, a retail install's
+    // video/ and music/): not sent either; video/ and music/ are refused by name
+    await host.ev(() => { const FS = window.q2Test.FS; FS.mkdirTree('/q2/baseq2/models/q2probe'); FS.writeFile('/q2/baseq2/models/q2probe/loose.md2', new Uint8Array(2000)); FS.mkdirTree('/q2/baseq2/video'); FS.writeFile('/q2/baseq2/video/ntro.cin', new Uint8Array(2000)); });
+    await a.cmd('cmd download models/q2probe/loose.md2');
+    check(!!(await host.waitOut(/^Not sending models\/q2probe\/loose\.md2 to Anna: this page's loose game files come from id's data and are never sent to relay players\./m, 5000)), 'a loose file in the page\'s data directory is never sent either');
+    await a.cmd('cmd download video/ntro.cin');
+    check(!!(await host.waitOut(/^Not sending video\/ntro\.cin to Anna: video and music files are never sent to relay players\./m, 5000)), 'and a video file is refused by name');
     await host.cmd('kick Anna');
     await timed('kicked', a, /The host removed you from the game/, 15000);
     check(/You were kicked from the game/.test(await a.out()), 'kicked: the game\'s own words are on its console');
@@ -845,7 +852,7 @@ async function rejoin() {
   }
 }
 
-// The host plays a map that is in its pak and not in this page's data: nothing from a pak is sent to a relay
+// The host plays a map that is in one of id's paks and not in this page's data: those are never sent to a relay
 // player, so the page says which map is missing and its start screen comes back.
 async function noMap() {
   const relay = await relayFor();

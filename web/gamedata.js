@@ -7,8 +7,8 @@
 //   Q2_PAKS         each pak of id Software's: where the game looks for it (path, below the data directory), which
 //                   release it is, and what is known of it. size and sha256 are null where nothing reliable is
 //                   documented: doc/020_installation.md lists only the MD5 sums of the retail paks. A pak with a null
-//                   sha256 is recognised by its name and place in an id game directory (as the host's refusal to
-//                   send id's paks does, src/common/filesystem.c).
+//                   sha256 is recognised by its MD5 (here and in the host's refusal to send id's paks,
+//                   src/common/filesystem.c) and by its name and place in an id game directory.
 //   Q2_GAME_DIRS    the game directories the page keeps files for, and what each is called.
 //   Q2_POINT320     what is inside the 3.20 point release (q2-3.20-x86-full-ctf.exe, never hosted by this page): the
 //                   paks the page takes out of it, with their sizes and SHA-256 sums. Where to get the .exe, and its own
