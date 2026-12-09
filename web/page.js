@@ -33,7 +33,8 @@
 //   window.q2Out, q2Err  the game's output lines; window.q2Exit {code, message}; window.q2Starts
 //   window.q2Net     the network game as the game last reported it (Module.q2NetStatus) and the line shown
 //   window.q2Test    FS, pacing, pacedFrames, readFile, writeFile, listFiles, syncNow, command(text) (a console
-//                    command, run before the next frame), stats (Module.q2Stats), hidden (Module.q2Hidden.stat)
+//                    command, run before the next frame), stats (Module.q2Stats), hidden (Module.q2Hidden.stat),
+//                    netPending (Module.q2NetPending)
 (function () {
   'use strict';
 
@@ -233,7 +234,7 @@
     var stats = Module.q2Stats || {};
     var playing = st.client === 'connected' || st.client === 'active';
     if (h.state === 'connecting') { lines.push('Creating a room on the relay...'); }
-    else if (h.state === 'ready' && !st.hostInGame) {
+    else if (h.state === 'ready' && st.announced !== h.room) {
       // the code is given out once the host's own player is in the game (web/lobby.js says why)
       lines.push('The room is ready; its code shows once your game has loaded.');
     } else if (h.state === 'ready') {
@@ -597,6 +598,9 @@
       command: function (text) { (Module.q2Commands || (Module.q2Commands = [])).push(String(text)); },
       get stats() { return Module.q2Stats ? Object.assign({}, Module.q2Stats) : null; },
       get hidden() { return Module.q2Hidden ? Object.assign({}, Module.q2Hidden.stat) : null; },
+      // Module.q2NetPending: when the page last asked for a network game (lobby.js), 0 none
+      get netPending() { return Module.q2NetPending || 0; },
+      set netPending(t) { Module.q2NetPending = t; },
       relay: NET
     };
   }

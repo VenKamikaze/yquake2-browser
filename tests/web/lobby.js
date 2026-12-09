@@ -40,6 +40,31 @@ function writeConfig(relay) {
   fs.writeFileSync(configFile, `window.Q2_CONFIG = { data: { files: [ { url: 'baseq2/pak0.pak', path: 'baseq2/pak0.pak' } ] }, relay: ${JSON.stringify(relay || '')}, testMode: false };\n`);
 }
 
+// Extra game data for host-options: a mod directory whose map is in a .pk3 (a zip), and an official addon's pak
+// without its game module (which the lobby must not offer).
+const modPk3 = path.join(N.tmpRoot, 'mymod.pk3');
+const addonPak = path.join(N.tmpRoot, 'xatrix.pak');
+function writeExtraData() {
+  const zlib = require('zlib');
+  const name = Buffer.from('maps/mymap.bsp');
+  const body = Buffer.from('not a real map');
+  const crc = zlib.crc32(body);
+  const local = Buffer.alloc(30); local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4);
+  local.writeUInt32LE(crc, 14); local.writeUInt32LE(body.length, 18); local.writeUInt32LE(body.length, 22); local.writeUInt16LE(name.length, 26);
+  const central = Buffer.alloc(46); central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6);
+  central.writeUInt32LE(crc, 16); central.writeUInt32LE(body.length, 20); central.writeUInt32LE(body.length, 24); central.writeUInt16LE(name.length, 28);
+  const cdAt = local.length + name.length + body.length;
+  const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(central.length + name.length, 12); end.writeUInt32LE(cdAt, 16);
+  fs.writeFileSync(modPk3, Buffer.concat([local, name, body, central, name, end]));
+  // PACK: header, one file, the directory (64-byte entries: 56 name, offset, length)
+  const pak = Buffer.alloc(12 + body.length + 64);
+  pak.write('PACK', 0); pak.writeInt32LE(12 + body.length, 4); pak.writeInt32LE(64, 8);
+  body.copy(pak, 12);
+  pak.write('maps/xmap.bsp', 12 + body.length); pak.writeInt32LE(12, 12 + body.length + 56); pak.writeInt32LE(body.length, 12 + body.length + 60);
+  fs.writeFileSync(addonPak, pak);
+}
+
 let envState = null;
 async function env() {
   if (!envState) {
@@ -47,7 +72,8 @@ async function env() {
     if (!fs.existsSync(path.join(L.BUILD, 'lobby.js'))) { throw new Error(L.BUILD + '/lobby.js not found: run scripts/build-wasm.sh'); }
     if (!fs.existsSync(L.PAK0)) { throw new Error(L.PAK0 + ' not found: run scripts/fetch-test-data.sh'); }
     writeConfig('');
-    const server = await serve(L.BUILD, { '/config.js': configFile }, 0);
+    writeExtraData();
+    const server = await serve(L.BUILD, { '/config.js': configFile, '/t/mymod.pk3': modPk3, '/t/xatrix.pak': addonPak }, 0);
     const port = server.address().port;
     envState = { server, browser: null, base: `http://127.0.0.1:${port}/index.html`, origin: `127.0.0.1:${port}` };
   }
@@ -77,7 +103,7 @@ async function openPage(name, query, o) {
   o = o || {};
   const e = await env();
   const m = { name, kind: 'page', errors: [], sockets: [] };
-  m.context = await e.browser.newContext({ viewport: { width: 1000, height: 900 }, deviceScaleFactor: 1 });
+  m.context = await (o.browser || e.browser).newContext({ viewport: { width: 1000, height: 900 }, deviceScaleFactor: 1 });
   m.page = await m.context.newPage();
   m.page.on('pageerror', (err) => m.errors.push('pageerror: ' + err.message));
   m.page.on('crash', () => m.errors.push('the page crashed'));
@@ -185,6 +211,18 @@ async function checkNoFaults(list) {
 }
 
 // Presses keys in the game (the canvas has the focus): a key is held long enough for the game's polling to see it.
+// The game's own player is in its first map and the keys go to the game (not the console or a menu): what a person
+// waits for before using the game's menus or console.
+async function inGame(m, ms) {
+  return waitFor(async () => { const s = await m.stats(); return s && s.clState === CA_ACTIVE && s.keyDest === 'game' ? s : null; }, ms || 30000);
+}
+// Taps key, then waits until depth menus are open (the game's menu.c).
+async function menuKey(m, key, depth) {
+  await L.tap(m.page, key, 80);
+  if (depth === undefined) { await sleep(100); return true; }
+  return !!(await waitFor(async () => { const s = await m.stats(); return s && s.menuDepth === depth && s.keyDest === 'menu' ? s : null; }, 5000));
+}
+
 async function keys(m, list, gap) {
   await m.page.focus('#canvas');
   for (const k of list) { await L.tap(m.page, k, 80); await sleep(gap || 250); }
@@ -272,8 +310,7 @@ async function buttons() {
     check(await tabTo(joiner, 'codefield'), 'Tab reaches the code field');
     await joiner.page.keyboard.type('ABC1O0');
     await joiner.page.keyboard.press('Enter');
-    await sleep(500);
-    const msg = await joiner.msg();
+    const msg = (await waitFor(async () => (await joiner.msg()) || null, 5000)) || '';
     check(/is not a room code/.test(msg) && (await joiner.state()) === 'ready', `a bad code is refused with words, and nothing starts ("${msg}")`);
     // paste the invite link (select all, then insert the text as a paste does)
     await joiner.page.keyboard.press('Control+A');
@@ -326,6 +363,16 @@ async function hostOptions() {
     const got2 = { deathmatch: await cvar(host, 'deathmatch'), coop: await cvar(host, 'coop'), maxclients: await cvar(host, 'maxclients'), mapname: await cvar(host, 'mapname') };
     check(!!host.code && got2.deathmatch === '1' && got2.coop === '0' && got2.maxclients === '6' && got2.mapname === 'demo3', `deathmatch, demo3, 6: ${JSON.stringify(got2)}`);
     await checkNoFaults([host]);
+    await host.close();
+    // more data (the test hook files=): a mod whose map is in a .pk3 is offered with it; The Reckoning's pak alone
+    // (no game module for it yet) is not
+    host = await openPage('Ida', 'files=' + encodeURIComponent('baseq2/pak0.pak,t/mymod.pk3=mymod/maps.pk3,t/xatrix.pak=xatrix/pak0.pak'));
+    const games = await host.ev(() => Array.from(document.querySelectorAll('#hostgame option')).map((o) => o.value).join());
+    check(games === 'baseq2,mymod', `a mod with a .pk3 is offered, an addon without its game module is not (${games})`);
+    await host.page.selectOption('#hostgame', 'mymod');
+    const modMaps = await host.ev(() => Array.from(document.querySelectorAll('#hostmap option')).map((o) => o.value).join());
+    check(modMaps === 'mymap', `the mod's maps come from its .pk3 (${modMaps})`);
+    await checkNoFaults([host]);
   } finally {
     await N.closeAll([joiner, host]);
     await relay.stop();
@@ -341,12 +388,12 @@ async function menuHost() {
     await typeName(host, 'Hank');
     await click(host, '#start');
     await L.waitState(host.page, 'running', 30000);
-    await host.waitOut(/Yamagi Quake II Initialized/, 20000);
-    await sleep(1500);
+    check(!!(await inGame(host)), 'the game is running');
     // Escape: the main menu (game, multiplayer, ...); multiplayer; start network server; up to "begin"
-    await keys(host, ['Escape', 'ArrowDown', 'Enter', 'ArrowDown', 'Enter'], 400);
-    await sleep(500);
-    await keys(host, ['ArrowUp', 'Enter'], 400);
+    const menus = (await menuKey(host, 'Escape', 1)) && (await menuKey(host, 'ArrowDown')) && (await menuKey(host, 'Enter', 2)) &&
+      (await menuKey(host, 'ArrowDown')) && (await menuKey(host, 'Enter', 3)) && (await menuKey(host, 'ArrowUp'));
+    check(menus, 'Escape, Multiplayer, Start Network Server: the menus open');
+    await menuKey(host, 'Enter');
     const code = await panelCode(host, 45000);
     check(!!code, `Start Network Server, then begin, made a room; the panel shows its code (${code || 'none'})`);
     if (!code) { console.log((await host.out()).slice(-1500)); return; }
@@ -372,11 +419,11 @@ async function menuJoin() {
     await typeName(joiner, 'Jack');
     await click(joiner, '#start');
     await L.waitState(joiner.page, 'running', 30000);
-    await joiner.waitOut(/Yamagi Quake II Initialized/, 20000);
-    await sleep(1500);
+    check(!!(await inGame(joiner)), 'the game is running');
     // main menu, multiplayer, join network server (its first entry): the room code field
-    await keys(joiner, ['Escape', 'ArrowDown', 'Enter', 'Enter'], 400);
-    await sleep(300);
+    const menus = (await menuKey(joiner, 'Escape', 1)) && (await menuKey(joiner, 'ArrowDown')) && (await menuKey(joiner, 'Enter', 2)) &&
+      (await menuKey(joiner, 'Enter', 3));
+    check(menus, 'Escape, Multiplayer, Join Network Server: the menus open');
     await joiner.page.keyboard.type(host.code.toLowerCase(), { delay: 60 });
     await keys(joiner, ['Enter']);
     check(!!(await waitActive(joiner)), 'the code typed into Join Server\'s field joined the game');
@@ -398,8 +445,7 @@ async function consoleConnect() {
     await typeName(joiner, 'Lee');
     await click(joiner, '#start');
     await L.waitState(joiner.page, 'running', 30000);
-    await joiner.waitOut(/Yamagi Quake II Initialized/, 20000);
-    await sleep(1000);
+    check(!!(await inGame(joiner)), 'the game is running');
     await joiner.page.focus('#canvas');
     const at = await L.command(joiner.page, 'connect ' + host.code.toLowerCase());
     check(at >= 0, 'the console took "connect code"');
@@ -424,6 +470,18 @@ async function panel() {
     b = await joinPage('Oda', host.code);
     check(!!(await panelShows(host, ['Max', 'Ned', 'Oda'], 4)), 'Oda joins: 3 of 4, Max, Ned and Oda');
     check(!!(await panelShows(a, ['Max', 'Ned', 'Oda'], 4)), 'Ned\'s panel follows too');
+    // a map change: the host's panel stays, and its line never goes back to "code shows once ..."
+    await host.ev(() => {
+      window.__mapChange = { hidden: 0, early: 0 };
+      new MutationObserver(() => {
+        if (document.getElementById('room').hidden) { window.__mapChange.hidden++; }
+        if (/shows once your game/.test(document.getElementById('net').textContent)) { window.__mapChange.early++; }
+      }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden'] });
+    });
+    await host.cmd('gamemap demo3');
+    const changed = await waitFor(async () => (await cvar(host, 'mapname')) === 'demo3' && (await panelShows(host, ['Max', 'Ned', 'Oda'], 4, 1000)), 30000);
+    const mc = await host.ev(() => window.__mapChange);
+    check(!!changed && mc && mc.hidden === 0 && mc.early === 0, `a map change (gamemap demo3): the host's panel stays up (${JSON.stringify(mc)})`);
     await click(b, '#leavebtn');
     check(!!(await panelShows(host, ['Max', 'Ned'], 4)), 'Oda leaves: the host\'s panel is back to 2, Max and Ned');
     check(!!(await panelShows(a, ['Max', 'Ned'], 4)), '... and so is Ned\'s');
@@ -497,8 +555,8 @@ async function failures() {
     await host.cmd('kick Anna');
     await timed('kicked', a, /The host removed you from the game/, 15000);
     check(/You were kicked from the game/.test(await a.out()), 'kicked: the game\'s own words are on its console');
-    // Ben again (a free slot now: Anna's place is the host's for 2 s more, zombietime), then the host leaves
-    await sleep(2500);
+    // Ben again at once: Anna's place is still the host's for 2 s (zombietime), so the first answer is "Server is
+    // full."; the game asks again 3 s later and gets in (a full game is not given up at the first refusal)
     await b.page.fill('#codefield', host.code);
     await click(b, '#joinbtn');
     check(!!(await waitActive(b, 30000)), 'Ben joins once a slot is free');
@@ -520,9 +578,11 @@ async function failures() {
     await relay.stop();
     relay = await relayFor(['-max-members', '2']);
     const h3 = await page(await hostPage('Host3', {}));
-    const fillerBg = require('child_process').spawn(N.PROBE, ['--relay', relay.udp, '--timeout', '20', '--join-only', '--hold', '20000', 'room:' + h3.code], { stdio: 'ignore', detached: true });
+    const fillerBg = require('child_process').spawn(N.PROBE, ['--relay', relay.udp, '--timeout', '20', '--join-only', '--hold', '20000', 'room:' + h3.code], { stdio: ['ignore', 'pipe', 'ignore'], detached: true });
     N.track(fillerBg);
-    await sleep(1500);
+    let fillerOut = '';
+    fillerBg.stdout.on('data', (x) => { fillerOut += x; });
+    check(!!(await waitFor(async () => /^Joined room /m.test(fillerOut) || null, 15000)), 'a second member (q2probe) fills the room of 2');
     const d = await page(await joinPage('Dora', h3.code, { wait: false }));
     await timed('the room is full', d, /The room is full/, 10000);
     check(/room is full/.test(await d.out()), 'the room is full: the game\'s own words are on its console');
@@ -572,8 +632,7 @@ async function failures() {
     // q2ded is on a port of its own (not 27910), which a bare code does not reach: the console's connect, with it
     const x = await page(await openPage('Xena', ''));
     await click(x, '#start');
-    await x.waitOut(/Yamagi Quake II Initialized/, 20000);
-    await sleep(500);
+    await inGame(x);
     await x.page.focus('#canvas');
     await L.command(x.page, `connect room:${sc}/10.0.0.1:${srv.port}`);
     await timed('no data for the host\'s game', x, /The host plays The Reckoning, and this page has no game data for it/, 20000);
@@ -610,8 +669,7 @@ async function noRelay() {
     m = await openPage('n2', '');
     pages.push(m);
     await click(m, '#start');
-    await m.waitOut(/Yamagi Quake II Initialized/, 20000);
-    await sleep(500);
+    await inGame(m);
     await m.page.focus('#canvas');
     await L.command(m.page, 'connect ABCDEF');
     check(!!(await m.waitOut(/^Can't reach room:ABCDEF: this page has no relay configured/m, 5000)), 'no relay: "connect CODE" in the game says the page has no relay');
@@ -657,12 +715,156 @@ async function hiddenClick(sc) {
       check(!!(await panelShows(pre, ['Rex', 'Quinn'], 4)), 'the host\'s panel lists the hidden joiner');
       joiner = pre;
     }
+    const before = await host.stats();
     await host.page.evaluate(N.UNHIDE_SRC);
-    await sleep(1000);
-    check((await host.ev(() => window.q2Test.stats.clState)) === CA_ACTIVE, 'shown again, the page is still in the game');
+    // drawn frames again (animation frames), the player still in the game
+    const shown = await waitFor(async () => { const s = await host.stats(); return s && before && s.frames - s.hiddenFrames >= before.frames - before.hiddenFrames + 10 && s.clState === CA_ACTIVE ? s : null; }, 5000);
+    check(!!shown, 'shown again, the page is still in the game');
     await checkNoFaults([host, joiner]);
   } finally {
     await N.closeAll([joiner, host]);
+    await relay.stop();
+  }
+}
+
+// Leave, then connect again at once (0.3 s): the host gives the player its old place (relay rooms, sv_conless.c),
+// in a game for 2 that is full meanwhile; console and the page's Join both.
+async function rejoin() {
+  const relay = await relayFor();
+  let host = null, a = null;
+  try {
+    host = await hostPage('Uma', { most: 2 });
+    a = await joinPage('Vic', host.code);
+    check(!!a.active && !!(await panelShows(host, ['Uma', 'Vic'], 2)), 'Vic is in a game for 2 (full)');
+    for (const how of ['console', 'page']) {
+      await click(a, '#leavebtn');
+      await sleep(300);
+      const t0 = now();
+      if (how === 'console') {
+        await a.cmd('connect ' + host.code);
+      } else {
+        await a.page.fill('#codefield', host.code);
+        await click(a, '#joinbtn');
+      }
+      const back = await waitFor(async () => { const st = await a.stats(); return st && st.clState === CA_ACTIVE && st.clServerFrame > 0 ? st : null; }, 15000);
+      check(!!back, `0.3 s after Leave, ${how === 'console' ? '"connect CODE" in the console' : 'the page\'s Join'} is in the game again (${((now() - t0) / 1000).toFixed(1)} s)`);
+      check(!!(await panelShows(host, ['Uma', 'Vic'], 2)), `... and the host's panel lists Vic, 2 of 2 (${how})`);
+    }
+    check(/reconnect \(its old place\)/.test(await host.out()), 'the host gave Vic its old place (its console)');
+    check(!/Server is full/.test(await a.out()), 'Vic was never told the game is full');
+    await checkNoFaults([host, a]);
+  } finally {
+    await N.closeAll([a, host]);
+    await relay.stop();
+  }
+}
+
+// The host plays a map that is in its pak and not in this page's data: nothing from a pak is sent to a relay
+// player, so the page says which map is missing and its start screen comes back.
+async function noMap() {
+  const relay = await relayFor();
+  const pages = [];
+  let srv = null;
+  try {
+    // a q2ded data directory: the demo's pak0, and a pak1 with demo1's map under another name
+    const data = path.join(N.tmpRoot, 'mapdata');
+    fs.mkdirSync(path.join(data, 'baseq2'), { recursive: true });
+    const pak0 = path.join(N.DATA, 'baseq2', 'pak0.pak');
+    if (!fs.existsSync(path.join(data, 'baseq2', 'pak0.pak'))) { fs.symlinkSync(pak0, path.join(data, 'baseq2', 'pak0.pak')); }
+    const p0 = fs.readFileSync(pak0);
+    const dirAt = p0.readInt32LE(4), dirLen = p0.readInt32LE(8);
+    let bsp = null;
+    for (let i = dirAt; i < dirAt + dirLen; i += 64) {
+      if (p0.toString('latin1', i, i + 56).replace(/\0.*$/s, '') === 'maps/demo1.bsp') { bsp = p0.subarray(p0.readInt32LE(i + 56), p0.readInt32LE(i + 56) + p0.readInt32LE(i + 60)); }
+    }
+    const pak1 = Buffer.alloc(12 + bsp.length + 64);
+    pak1.write('PACK', 0); pak1.writeInt32LE(12 + bsp.length, 4); pak1.writeInt32LE(64, 8);
+    bsp.copy(pak1, 12);
+    pak1.write('maps/elsewhere.bsp', 12 + bsp.length); pak1.writeInt32LE(12, 12 + bsp.length + 56); pak1.writeInt32LE(bsp.length, 12 + bsp.length + 60);
+    fs.writeFileSync(path.join(data, 'baseq2', 'pak1.pak'), pak1);
+    srv = N.startQ2ded('q2ded', relay, ['+set', 'maxclients', '4', '+set', 'deathmatch', '1', '+map', 'elsewhere'], { datadir: data });
+    const sc = await N.roomCode(srv, 30000);
+    check(!!sc, `q2ded hosts the map "elsewhere" from its own pak (room ${sc})`);
+    const x = await openPage('Wes', '');
+    pages.push(x);
+    await click(x, '#start');
+    await inGame(x);
+    await x.page.focus('#canvas');
+    await x.cmd('set allow_download 1');
+    await L.command(x.page, `connect room:${sc}/10.0.0.1:${srv.port}`);
+    const t = await waitFor(async () => { const v = await x.plain(); return /The host is playing the map elsewhere, which this page's game data does not include/.test(v) ? v : null; }, 30000);
+    check(!!t, `the page says which map is missing ("${t || await x.plain()}")`);
+    check(!!(await srv.waitOut(/^Not sending maps\/elsewhere\.bsp to \w+: it is in a pak/m, 5000)), 'the host did not send the map from its pak', srv.text.slice(-600));
+    check(/The host plays maps\/elsewhere\.bsp: this page's game data does not have it/.test(await x.out()), 'the game says so on its console');
+    check(await x.ev(() => !document.getElementById('overlay').hidden && !!document.getElementById('joinbtn').offsetParent), 'the start screen is back, to try again');
+    await checkNoFaults(pages);
+  } finally {
+    if (srv) { await srv.close(); }
+    await N.closeAll(pages);
+    await relay.stop();
+  }
+}
+
+// Hidden passes run for a network game the page asked for only while it is pending: they stop when a hidden join
+// fails, and when the request is 30 s old.
+async function hiddenStop() {
+  const relay = await relayFor();
+  const pages = [];
+  const passes = async (m) => { const h = await m.ev(() => window.q2Test.hidden); return h ? h.passes : -1; };
+  try {
+    const m = await openPage('Yan', '', { init: `window.addEventListener('click', function (e) { if (e.target && e.target.id === 'joinbtn') { ${N.HIDE_SRC(1000)} } }, true);` });
+    pages.push(m);
+    await m.page.fill('#codefield', 'ABCDEF');
+    await click(m, '#joinbtn');
+    check(await m.ev(() => document.hidden), 'the page is hidden from the click on');
+    const failed = await waitFor(async () => { const n = await m.net(); return n && n.status && n.status.endedReason === 'no-room' ? n.status : null; }, 30000);
+    check(!!failed, 'the hidden join to a room that does not exist failed (no-room)', JSON.stringify((await m.net() || {}).status));
+    const p1 = await passes(m);
+    await sleep(4000);
+    const p2 = await passes(m);
+    check(p1 > 0 && p2 - p1 <= 1 && (await m.ev(() => window.q2Test.netPending)) === 0, `then the hidden passes stopped (${p1} passes, ${p2 - p1} more in 4 s; nothing pending)`);
+    // a hidden single-player game, and a request 29 s old: passes for about a second, then none
+    const s = await openPage('Zed', '');
+    pages.push(s);
+    await click(s, '#start');
+    await inGame(s);
+    await s.page.evaluate(N.HIDE_SRC(1000));
+    await sleep(1500);
+    const q0 = await passes(s);
+    await s.ev(() => { window.q2Test.netPending = performance.now() - 29000; });
+    await sleep(3000);
+    const q1 = await passes(s);
+    const left = await s.ev(() => window.q2Test.netPending);
+    await sleep(4000);
+    const q2 = await passes(s);
+    check(q1 > q0 && left === 0 && q2 - q1 <= 1, `a request at the end of its 30 s: hidden passes ran (${q1 - q0}), the request expired, then none (${q2 - q1} in 4 s)`);
+    await checkNoFaults(pages);
+  } finally {
+    await N.closeAll(pages);
+    await relay.stop();
+  }
+}
+
+// D15 on a page not served from this machine (a host name the browser maps to 127.0.0.1): ?test=1 does nothing,
+// so relay= in the link sets no relay; with none in config.js, nothing online is offered and no WebSocket opens.
+async function relayRuleHost() {
+  const e = await env();
+  const relay = await N.startRelay(e.origin);
+  writeConfig('');
+  let browser = null, m = null;
+  try {
+    browser = await chromium.launch({ args: ['--host-resolver-rules=MAP q2.test 127.0.0.1'] });
+    const port = e.server.address().port;
+    m = await openPage('Q', `join=ABCDEF&relay=${encodeURIComponent(relay.ws)}`, { browser, url: `http://q2.test:${port}/index.html` });
+    const s = await m.ev(() => ({ host: location.hostname, test: !!window.q2Test, msg: document.getElementById('onlinemsg').textContent,
+      online: !document.getElementById('online').hidden, start: !document.getElementById('start').hidden }));
+    check(s.host === 'q2.test', `the page is served as ${s.host}`);
+    check(!s.test && !s.online && !s.start && /no relay set up/.test(s.msg), `?test=1&relay=URL on a non-loopback host sets no relay: no test hooks, no online play (${JSON.stringify(s)})`);
+    await sleep(1000);
+    check(m.sockets.length === 0, 'the page opened no WebSocket', m.sockets.join());
+  } finally {
+    if (m) { await m.close(); }
+    if (browser) { await browser.close(); }
     await relay.stop();
   }
 }
@@ -678,6 +880,10 @@ const SCENARIOS = {
   'console-connect': { desc: '"connect CODE" typed into the console joins', run: consoleConnect },
   'panel': { desc: 'the panel follows a join and a leave; Leave game; a second game in the same page, as joiner and host', run: panel },
   'failures': { desc: 'every failure in plain words on the page and in the game; no pak content is sent', run: failures },
+  'rejoin': { desc: 'Leave, then connect again at once (console, page) in a full game for 2: back in its old place', run: rejoin },
+  'no-map': { desc: 'the host\'s map is in its pak and not here: the page names it, the start screen is back', run: noMap },
+  'hidden-stop': { desc: 'hidden passes stop when a hidden join fails and when a request is 30 s old', run: hiddenStop },
+  'relay-rule-host': { desc: 'on a non-loopback host name, ?test=1&relay= in the link sets no relay', run: relayRuleHost },
   'no-relay': { desc: 'no relay: no buttons, ?host and ?join start nothing, a link cannot choose a relay', run: noRelay },
   'hidden-host-click': { desc: '"Host an online game", then another tab at once: the room is made and a joiner plays', run: hiddenClick, button: 'hostbtn' },
   'hidden-join-click': { desc: '"Join with a code", then another tab at once: the hidden page joins', run: hiddenClick, button: 'joinbtn' },

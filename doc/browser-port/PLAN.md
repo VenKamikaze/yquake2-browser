@@ -1204,131 +1204,179 @@ sequential is safer.
 - **Depends on:** C5. **Risk:** medium-high. **Tier:** advanced — many
   page/engine interactions and failure paths across processes.
 
-- **Implementation notes (C6, as built):**
+- **Implementation notes (C6, as built; review fixes included):**
   - Commands: `node tests/web/lobby.js [scenario ...]` (`--list`; all
-    eleven by default: the nine of the acceptance plus `hidden-host-click`
-    and `hidden-join-click`). Pages get the relay from a `config.js` the
-    test server serves in place of the build's, as a deployed page does;
-    their knobs are only `test=1&persist=0&audio=dummy&nolock=1`.
-    `tests/web/netplay.js` now exports its helpers (`require.main` guard).
-    `tests/net/q2probe.c --fake-host TEXT` makes a room and answers every
-    connect with `print\nTEXT` (the "other version" case).
-    `scripts/build-wasm.sh` copies `web/lobby.js` with the rest of `web/`.
+    fifteen by default: the nine of the acceptance, `hidden-host-click`,
+    `hidden-join-click`, `rejoin`, `no-map`, `hidden-stop` and
+    `relay-rule-host`). Pages get the relay from a `config.js` the test
+    server serves in place of the build's, as a deployed page does; their
+    knobs are only `test=1&persist=0&audio=dummy&nolock=1` (and `files=`
+    in `host-options`). `tests/net/test-relay.sh` has two new cases,
+    `downloads` and `rejoin`. `tests/net/q2probe.c` learnt `--fake-host
+    TEXT` (a room whose "server" refuses every connect with TEXT),
+    `--download FILE`, `--qport N` and `--rejoin`. `tests/web/netplay.js`
+    exports its helpers (`require.main` guard). `scripts/build-wasm.sh`
+    copies `web/lobby.js` with the rest of `web/`. `q2Stats` has
+    `keyDest` and `menuDepth`, which the tests wait on instead of fixed
+    sleeps; `q2Test.netPending` reads and sets `Module.q2NetPending`.
   - The page: `web/lobby.js` (`Q2Lobby`, loaded before `page.js`) owns
     the start screen's online part (`#online`: name, `#hostbox` game /
     mode / map / players, `#joinbox` code field), the room panel
     (`#room`), and the plain line (`#netsay`). The game data is read once
     it is in place (`dataReady`): a game directory is offered when it has a
-    `.pak`/`.pk3`, its maps come from the paks' directories. The first
+    `.pak` or `.pk3` (as `web.c`'s `web_has_paks` counts them); an
+    official addon (ctf, xatrix, rogue) only with its game module
+    (`DIR/game.wasm`, none before C8). Maps come from the paks'
+    directories and the `.pk3`s' zip directories. C7's uploads must go to
+    the same data directory, or both must learn where they are. The first
     game starts with command-line `+set`s (`Q2Lobby.args()`); a later one
     (after Leave game, a failure) with `Module.q2Commands`
     (`killserver`/`disconnect`, the `set`s, `map` or `connect`). Player
     names are `[A-Za-z0-9_.]{1,15}`: `Cbuf_AddLateCommands` splits the
-    command line at every `+` and `-`.
-  - Codes and links: `?join=CODE`, the code field and the game's
-    `connect` accept exactly six symbols of vnet's alphabet (case
-    ignored; `NET_BareRoomCode`, also in builds without vnet); the field
-    takes a pasted invite link too (its `?join=`). A link never names the
-    relay: the relay stays D15's (`config.js`, or `relay=` on a loopback
-    `?test=1` page whose `config.js` names none). `?host`/`?join` on a
-    page with no relay, or a bad code, start nothing and offer the plain
-    page (`#plainlink`).
+    command line at every `+` and `-`. A start screen left open closes
+    when the game enters a room by its console or menu.
+  - Codes and links: `?join=CODE`, the code field, the game's `connect`
+    and the Join Network Server menu's field accept exactly six symbols
+    of vnet's alphabet (case ignored; `NET_BareRoomCode`, also in builds
+    without vnet; the menu also takes `CODE/10.0.0.1:PORT` and passes
+    nothing else to the command buffer); the field takes a pasted invite
+    link too (its `?join=`). A link never names the relay: the relay
+    stays D15's (`config.js`, or `relay=` on a loopback `?test=1` page
+    whose `config.js` names none; `relay-rule-host` checks a host name
+    mapped to 127.0.0.1 with Chromium's `--host-resolver-rules`: no test
+    hooks, no relay, no WebSocket). `?host`/`?join` on a page with no
+    relay, or a bad code, start nothing and offer the plain page
+    (`#plainlink`).
   - **Coordinator requirement 1 (Host, then another tab at once).** The
     page sets `Module.q2NetPending` (a time) when a network game is asked
     for; `web.c` runs hidden passes while it is under 30 s old, as for an
-    active room (`NETV_Active()` then takes over and clears it). A page
-    already hidden when the game installs its driver starts the timer and
-    posts a wake at once. `hidden-host-click` and `hidden-join-click` hide
-    the page from the click on (before the first frame): the room is made,
-    the player gets in with hidden passes only (no animation frame), and a
-    joiner plays with the hidden host.
+    active room (`NETV_Active()` then takes over and clears it), and while
+    the client connects to or plays with another machine (so a hidden
+    join to a room that fails still sees the failure). A page already
+    hidden when the game installs its driver starts the timer and posts a
+    wake at once. `hidden-host-click` and `hidden-join-click` hide the
+    page from the click on (before the first frame): the room is made,
+    the player gets in with hidden passes only (no animation frame), and
+    a joiner plays with the hidden host. `hidden-stop`: the passes stop
+    when a hidden join to a room that does not exist fails, and when a
+    request is 30 s old.
   - **Coordinator requirement 2 (a joiner while the host's own client is
-    loading).** Mitigated in the flow, engine unchanged: the room code is
-    announced (the game's "Your room code is ..." line, its centre print,
-    `Module.q2NetRoom`, the panel, the invite link, the Start Network
-    Server menu's "room code") only once the host's own player is in the
-    game (`hostInGame` in the status: server running, client active on
-    `localhost`); before, the line says "its code shows once your game has
-    loaded". `page-host-link` watches the page with a MutationObserver
-    from the click on: nothing shows the code before. A code typed from
-    the earlier relay line on the host's console can still race; an
-    engine fix (not done): give each client a reliable backlog, as R1Q2
-    and Q2PRO do, so a full reliable buffer queues instead of dropping
-    the client; or have `SV_Configstrings_f`/`SV_Baselines_f` leave room
-    in the chunk for what may be multicast before the next request
-    (stop at `MAX_MSGLEN/2` minus the largest configstring rather than
-    after crossing it).
-  - Plain words: `web.c` turns the game's endings into a note in the
-    status (`ended`), from the server's last print, the disconnect, the
-    connect's refusal (`Sys_WebConnectRefused`: "Server is full.",
-    "Server is protocol version N.", other refusals) and the game
-    directory (`Sys_WebGameDataMissing`); `lobby.js` `plain()` maps them
-    to one sentence (doc/browser-port/playing-online.md lists them). The
-    start screen comes back with it. The game's own line stays on its
-    console.
+    loading).** Mitigated in the flow, engine unchanged: in the browser
+    the room code is said (the console's "Room code: X" and "Your room
+    code is ..." lines, its centre print, `Module.q2NetRoom`, the panel,
+    the invite link, the Start Network Server menu's "room code") only
+    once the host's own player is in the game; `net_vnet.c` no longer
+    prints it when the room is made (natively it still does). The status
+    has `announced` (the room said); the panel stays through a map change
+    while the room is ready. Before, the line says "its code shows once
+    your game has loaded". `page-host-link` watches the page with a
+    MutationObserver from the click on: nothing shows the code before.
+    The engine fix (not done): give each client a reliable backlog, as
+    R1Q2 and Q2PRO do, so a full reliable buffer queues instead of
+    dropping the client; or have `SV_Configstrings_f`/`SV_Baselines_f`
+    leave room in the chunk for what may be multicast before the next
+    request (stop at `MAX_MSGLEN/2` minus the largest configstring rather
+    than after crossing it).
+  - Plain words: `web.c` gives each ending a fixed reason word
+    (`endedReason`: kicked, host-ended, dropped, version, full, refused,
+    no-data, no-map, map-differs, timeout, frozen, no-room, room-full,
+    relay-limit, relay-unreachable, relay-lost, relay-other, disconnected,
+    given-up; a failed room has its own `reason`) and what it is about
+    (`endedWhat`: a game's name, a map, shown and never matched).
+    `lobby.js` `plain()` maps the word to one sentence
+    (doc/browser-port/playing-online.md lists them). Nothing the host or a
+    player writes chooses the words: a disconnect's reason counts only as
+    the server's own whole line (the kick's, `SV_Shutdown`'s), printed at
+    `PRINT_HIGH` in the same message as the `svc_disconnect` (chat is
+    `PRINT_CHAT`); a refusal only as `SVC_DirectConnect`'s fixed answers.
+    The start screen comes back with the sentence; the game's own line
+    stays on its console. The players list in the status is capped (32
+    names of 16 characters, `playerCount` counts all), and a status that
+    would not fit its 8 KB is never sent cut (`{"overflow":true}`).
+  - **Engine changes, relay rooms only (native and browser).**
+    - **Nothing from a pak goes to a relay player:** `SV_BeginDownload_f`
+      refuses any file that came from a pak (`file_from_pak`, set by
+      `FS_FOpenFile`) when the client's address is a relay room's
+      (`NA_VNET`), and always in the browser. A native retail host so no
+      longer sends a demo page its models, sounds or maps. Loose files
+      are sent as before, and plain UDP clients get what they always got
+      (`test-relay.sh downloads`: pak file refused to a relay player, a
+      loose file sent, the pak file still sent over plain UDP).
+    - **A relay player connecting again takes its old place:** in
+      `SVC_DirectConnect`, a connect from a relay room address whose
+      address and qport match a zombie slot (a player who left less than
+      `zombietime`, 2 s, ago) reuses that slot ("...:reconnect (its old
+      place)"); one matching a slot still in use takes it over (the
+      game's `ClientDisconnect` first) instead of "reconnect rejected: too
+      soon". Before, a page that left and joined the same room within 2 s
+      never got in: `SV_ReadPackets` gave its packets to the zombie, and
+      the zombie's packets derailed the client's new netchan. Plain UDP is
+      unchanged. `test-relay.sh rejoin` (probe: connect, disconnect,
+      connect again at once from the same address and qport) and
+      `lobby.js rejoin` (console and page 0.3 s after Leave, in a full game
+      for 2) check it.
   - Deviations:
     - **A fix in the game code (native too):** `SelectSpawnPoint`'s co-op
       fallback restarted `G_Find` from NULL on each pass, so it never
       ended when the first `info_player_coop` was more than 550 units from
       the start (the demo's `demo2`): the server hung when a second player
-      joined a co-op game. `coopspot` now lives outside the loop.
-    - In the browser a connect refused by the host ("Server is full.",
-      another protocol, "Connection refused.") ends the attempt and leaves
-      the room; natively the client goes on resending, as before.
-    - No pak transfer (D14) in the browser: `SV_BeginDownload_f` refuses
-      any file that came from a pak (`file_from_pak`, set by
-      `FS_FOpenFile`), not only maps from protected paks; the joiner is
-      told "Server does not have this file". A game directory the joiner
-      has no data for (ctf, xatrix, rogue) ends the connect at
-      `svc_serverdata` with a sentence, before any download.
+      joined a co-op game. `coopspot` now lives outside the loop; player 1
+      gets the first coop spot in range (as before), 2 the second, 3 the
+      third. Checked once by hand: q2ded co-op on demo1, demo2 and demo3
+      with three native clients: all three in, no telefrag. **The addon
+      clones (ctf, xatrix, rogue) have the same endless loop: C8 must fix
+      it there too.**
+    - In the browser a connect refused by the host ends the attempt and
+      leaves the room ("Server is full." only at its second answer, 3 s
+      later: a player who just left keeps a place for 2 s); natively the
+      client goes on resending, as before.
+    - A joiner whose data lacks the host's map (the map is in the host's
+      pak, or the host sends no maps) is stopped before `CM_LoadMap` with
+      the map's name (`Sys_WebMapMissing`, `no-map`); a map of another
+      version says `map-differs`. A game directory the joiner has no data
+      for (ctf, xatrix, rogue) ends the connect at `svc_serverdata`.
     - Max players on the page: 2 to 8 in deathmatch (the relay's default
       room size; the server warns when maxclients is above the room's
       `-max-members`), 2 to 4 in co-op.
-    - A joiner coming back to the same room within 2 s from the same page
-      has the same address and qport, and the host's zombie slot for the
-      player who left (`zombietime` 2 s) goes on sending to it: the new
-      connection's netchan takes the zombie's sequence numbers and drops
-      the real ones (it never got in, in 2 of 2 tries). The page waits
-      2.5 s after leaving a room before joining it again. Natively the
-      same happens to a reconnect within 2 s; an engine fix (not done):
-      in `SVC_DirectConnect`, free a zombie slot with the newcomer's
-      address and qport.
     - The host's tab closing: the joiner's line says "The host stopped
       answering N s ago" after 3 s; the game itself ends after
       `cl_timeout` (120 s), unchanged.
-  - Failure proofs (throwaway edits, then restored): edits to the build's
-    copy of `lobby.js`/`page.js` or to the sources (rebuilt), one at a
-    time, each restored after:
-    - the panel shown when the room is ready, not once the host is in
-      (`room()` without `hostInGame`): `page-host-link` fails "nothing on
-      the page gave the code out before the host's own player was in the
-      game" (the observer saw the code 3 times early);
+  - Failure proofs (throwaway edits, restored after; the sources rebuilt):
+    - the panel shown when the room is ready, not once it is announced:
+      `page-host-link` fails "nothing on the page gave the code out before
+      the host's own player was in the game";
     - `web.c` announcing on a ready room without `host_in`:
       `page-host-link` fails "the game announces the code after ...";
-    - `parseCode` without the alphabet check: `buttons` fails 3 checks
-      ("a bad code is refused with words, and nothing starts", ...);
-    - no `Module.q2NetPending` (lobby.js and page.js):
-      `hidden-host-click` and `hidden-join-click` fail 10 checks (0
-      hidden passes, no room);
+    - `parseCode` without the alphabet check: `buttons` fails 3 checks;
+    - no `Module.q2NetPending`: `hidden-host-click` and
+      `hidden-join-click` fail 10 checks (0 hidden passes, no room);
     - `SV_BeginDownload_f` without the pak refusal: `failures` fails "a
-      file from a pak is never sent" and the joiner's "does not have it";
+      file from a pak is never sent", `test-relay.sh downloads` 3 checks;
+    - `SVC_DirectConnect` without the zombie reuse: `test-relay.sh
+      rejoin` fails "the server gave the player its old place" (the
+      second download answered only after 2 s);
     - the Join Network Server menu without its room field: `menu-join`
-      fails "the host's panel lists Jack".
+      fails "the host's panel lists Jack";
+    - before the reviews' fixes, `hidden-stop` showed a hidden join to a
+      missing room stuck in "connecting" (passes stopped with the room).
   - Results:
-    - `node tests/web/lobby.js`, three runs: 131 checks, 0 failed, each
-      (about 3 min; `failures` about 65 s). The hidden clicks: the host's
-      player in with about 40 hidden passes and no animation frame; the
-      joiner's 50 to 56. `page-host-link`: the observer saw ~370 changes of
-      the page, none giving the code before the host was in. Before the
-      rejoin wait, `panel`'s "Oda joins again from the same page" failed
-      2 of 2 with an immediate rejoin and passed with a 3 s pause.
-    - `node tests/web/netplay.js`: 158 checks, 0 failed. Also passed:
+    - `node tests/web/lobby.js`, three runs after the review fixes: 165
+      checks, 0 failed, each (about 4 min). `rejoin`: back in the game
+      0.9 to 1.4 s after a connect 0.3 s after Leave, never "full";
+      `failures`: "the game is full" after one more try (2.1 s), Ben gets
+      in at once after the kick; `hidden-stop`: 0 passes in 4 s after
+      the failed hidden join and after an expired request;
+      `page-host-link`: no change of the page gave the code early (~400
+      changes observed); a map change (`gamemap`) left the host's panel
+      up. Before the review fixes: 131 checks in three runs.
+    - `node tests/web/netplay.js`: 158 checks, 0 failed.
+      `tests/net/test-relay.sh` (with `downloads` and `rejoin`),
+      `test-relay-errors.sh`, `scripts/test-native-unit.sh`,
       `tests/web/smoke.js` (29), `gameload.js`, `missing-import.sh` (5),
-      `scripts/check-game-abi.sh` (33 imports), `tests/net/test-relay.sh`,
-      `test-relay-errors.sh`, `scripts/test-native-unit.sh`, `make -j4
-      WITH_SDL3=no` and `WITH_VNET=no` (no warnings), CMake native
+      `scripts/check-game-abi.sh` (33 imports), `make -j4 WITH_SDL3=no`
+      and `WITH_VNET=no` (no warnings), CMake native
       (`-DYQ2_BUILD_CLIENT=OFF`, CMake 3.31 from `build-deps/cmake-venv`)
-      with ctest (5 of 5), `scripts/build-wasm.sh`.
+      with ctest (5 of 5), `scripts/build-wasm.sh`: all pass.
 
 ### C7. Game data, upload, persistence, and the Quake II–themed page design
 

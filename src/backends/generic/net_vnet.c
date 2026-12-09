@@ -1059,12 +1059,16 @@ NETV_HostFrame(void)
 
 		slot->retry_delay = 0;
 		NETV_SetRoomCvar(slot->room);
+#ifndef __EMSCRIPTEN__
 		NETV_Say("Room code: %s\n", slot->room);
 		NETV_Say("Players join with \"connect room:%s\" (relay %s; you are %s, the room takes %i members).\n",
 				slot->room, NETV_RelayName(), slot->self, slot->max_members);
-#ifdef __EMSCRIPTEN__
-		/* WebTransport, or the WebSocket it fell back to */
-		NETV_Say("Room %s: connected to the relay by %s.\n", slot->room, slot->transport);
+#else
+		/* The browser says the code once the host's own player is in
+		   the game (web.c), not while it still loads the map: a player
+		   joining then can overflow the host's reliable buffer.
+		   WebTransport, or the WebSocket it fell back to: */
+		NETV_Say("Room made: connected to the relay by %s.\n", slot->transport);
 #endif
 
 		if ((slot->max_members > 0) && (players > slot->max_members - 1))

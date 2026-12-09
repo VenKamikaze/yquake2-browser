@@ -910,7 +910,7 @@ CL_ParseServerData(void)
 	else if (i != PROTOCOL_VERSION)
 	{
 #ifdef __EMSCRIPTEN__
-		Sys_WebNetNote(va("a different game version: the host speaks protocol %i, this game %i",
+		Sys_WebNetNote("version", "", va("a different game version: the host speaks protocol %i, this game %i",
 					i, PROTOCOL_VERSION));
 #endif
 		Com_Error(ERR_DROP, "Server returned version %i, not %i",
@@ -1355,6 +1355,11 @@ CL_ParseServerMessage(void)
 		Com_Printf("------------------\n");
 	}
 
+#ifdef __EMSCRIPTEN__
+	/* the reason for a disconnect comes in the same message */
+	Sys_WebNetPrint(-1, NULL);
+#endif
+
 	/* parse the message */
 	while (1)
 	{
@@ -1423,7 +1428,7 @@ CL_ParseServerMessage(void)
 				s = MSG_ReadString(&net_message);
 				Com_Printf("%s", s);
 #ifdef __EMSCRIPTEN__
-				Sys_WebNetPrint(s);
+				Sys_WebNetPrint(i, s);
 #endif
 				con.ormask = 0;
 				break;

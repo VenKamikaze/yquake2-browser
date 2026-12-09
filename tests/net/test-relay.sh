@@ -38,6 +38,14 @@
 #   vanished   a connected player is killed (no disconnect); once the relay
 #              has dropped it, the next joiner gets its 10.0.0.N and still
 #              gets client_connect at once (joiners use a random port)
+#   downloads  a relay player asks q2ded for a file from its pak: refused
+#              ("Not sending ...": pak contents never go to relay players);
+#              a loose file in the server's game directory is sent; a plain
+#              UDP player still gets the pak file, as before
+#   rejoin     a relay player leaves and connects again at once from the
+#              same room address and qport (a page leaving and joining
+#              again): the server gives it its old place (the zombie slot)
+#              and answers its new netchan at once
 #   client     the native client (release/quake2, SDL 2 or 3, under xvfb-run)
 #              joins the room with "connect room:CODE" and enters the game;
 #              then a second client is refused by a code that is no room and
@@ -62,7 +70,7 @@ while [ $# -gt 0 ]; do
 		*) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
 	esac
 done
-cases="no-relay room impaired lost-connect vanished client"
+cases="no-relay room impaired lost-connect vanished downloads rejoin client"
 if [ "$list" = 1 ]; then echo $cases | tr ' ' '\n'; exit 0; fi
 want() { [ -z "$only" ] || [[ "$1" =~ $only ]]; }
 has() { grep -qaE -- "$2" "$1" 2>/dev/null; }	# has FILE REGEX
@@ -249,6 +257,48 @@ vanished_case() {
 	t_stop_pid "$relay_pid"
 }
 
+downloads_case() {
+	t_note "downloads: nothing from a pak to a relay player; loose files go; plain UDP unchanged"
+	local R code sd pakfile=models/items/armor/body/tris.md2 loose=models/q2probe/loose.md2
+	# a loose file in the server's own game directory (its home, searched first)
+	mkdir -p "$t_tmp/downloads-srv/.local/share/YamagiQ2/baseq2/models/q2probe"
+	head -c 3000 /dev/urandom > "$t_tmp/downloads-srv/.local/share/YamagiQ2/baseq2/$loose"
+	host_room downloads || return
+	t_probe downloads-pak --relay "$R" --timeout 10 --connect --download "$pakfile" "room:$code"
+	t_check "downloads: a relay player is refused a file from the pak" \
+		has "$probe_out" "^probe: download $pakfile: refused$"
+	t_check "downloads: the server says why" \
+		has "$sd/out.txt" "^Not sending $pakfile to q2probe: it is in a pak"
+	t_probe downloads-loose --relay "$R" --timeout 10 --connect --download "$loose" "room:$code"
+	t_check "downloads: a loose file is sent to a relay player" \
+		has "$probe_out" "^probe: download $loose: sent, 1024 bytes in the first chunk"
+	t_probe downloads-udp --timeout 10 --connect --download "$pakfile" udp:127.0.0.1:27910
+	t_check "downloads: a plain UDP player still gets the file from the pak" \
+		has "$probe_out" "^probe: download $pakfile: sent, [0-9]+ bytes in the first chunk"
+	t_check "downloads: the server refused only the relay player's pak file" \
+		test "$(grep -ac '^Not sending' "$sd/out.txt")" = 1
+	stop_server downloads
+	t_stop_pid "$relay_pid"
+}
+
+rejoin_case() {
+	t_note "rejoin: a relay player leaves and connects again at once (same address and qport)"
+	local R code sd t0 loose=models/q2probe/loose.md2
+	mkdir -p "$t_tmp/rejoin-srv/.local/share/YamagiQ2/baseq2/models/q2probe"
+	head -c 300 /dev/urandom > "$t_tmp/rejoin-srv/.local/share/YamagiQ2/baseq2/$loose"
+	host_room rejoin || return
+	t0=$SECONDS
+	t_probe rejoin --relay "$R" --timeout 10 --connect --qport 4242 --download "$loose" --rejoin "room:$code"
+	t_check "rejoin: connected again ($((SECONDS - t0)) s, status $t_status)" \
+		has "$probe_out" '^probe: client_connect again$'
+	t_check "rejoin: the server gave the player its old place" \
+		has "$sd/out.txt" '^room:[A-Z2-9]{6}/10\.0\.0\.[0-9]+:[0-9]+:reconnect \(its old place\)$'
+	t_check "rejoin: the new netchan is answered at once (both downloads in $((SECONDS - t0)) s, at most 1)" \
+		bash -c '[ "$(grep -ac "^probe: download .*: sent" "$1")" = 2 ] && [ "$2" = 0 ] && [ "$3" -le 1 ]' _ "$probe_out" "$t_status" "$((SECONDS - t0))"
+	stop_server rejoin
+	t_stop_pid "$relay_pid"
+}
+
 client_case() {
 	t_note "client: the native client joins the room with connect room:CODE"
 	local q2="$root/release/quake2"
@@ -315,5 +365,7 @@ want room && room_case
 want impaired && impaired_case
 want lost-connect && lost_connect_case
 want vanished && vanished_case
+want downloads && downloads_case
+want rejoin && rejoin_case
 want client && client_case
 t_result

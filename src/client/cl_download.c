@@ -436,10 +436,25 @@ CL_RequestNextDownload(void)
 		precache_check = ENV_CNT + 1;
 	}
 
+#ifdef __EMSCRIPTEN__
+	/* the host's map is not in this page's data (and was not sent: it
+	   is in the host's pak, or the host sends no maps) */
+	if (Sys_WebMapMissing(cl.configstrings[CS_MODELS + 1]))
+	{
+		Com_Error(ERR_DROP, "The host plays %s: this page's game data does not have it",
+				cl.configstrings[CS_MODELS + 1]);
+		return;
+	}
+#endif
+
 	CM_LoadMap(cl.configstrings[CS_MODELS + 1], true, &map_checksum);
 
 	if (map_checksum != (int)strtol(cl.configstrings[CS_MAPCHECKSUM], (char **)NULL, 10))
 	{
+#ifdef __EMSCRIPTEN__
+		Sys_WebNetNote("map-differs", cl.configstrings[CS_MODELS + 1],
+				"the host's map is another version of the one this page has");
+#endif
 		Com_Error(ERR_DROP, "Local map version differs from server: %i != '%s'\n",
 				map_checksum, cl.configstrings[CS_MAPCHECKSUM]);
 		return;

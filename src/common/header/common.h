@@ -913,10 +913,14 @@ void Sys_WebEndFrame(void);              /* every pass, after it */
 int Sys_WebHiddenPass(void);             /* the page's hidden-tab driver: 1 if a pass ran */
 void Sys_WebWake(void *user);            /* vnet's wake callback */
 qboolean Sys_WebDraw(void);              /* false: a hidden pass, draw nothing */
-void Sys_WebNetNote(const char *why);    /* why the client's network game ends */
+void Sys_WebNetNote(const char *reason, const char *what, const char *why); /* why the
+                                            client's network game ends: a fixed
+                                            word for the page, what it is about, a sentence */
 void Sys_WebNetTimedOut(void);           /* ... by the client's timeout */
-void Sys_WebNetPrint(const char *text);  /* a message the server printed to us */
+void Sys_WebNetPrint(int level, const char *text); /* a message the server printed
+                                            to us (NULL: a new server message) */
 void Sys_WebNetDisconnected(void);       /* the server disconnected us */
+qboolean Sys_WebMapMissing(const char *map); /* the host's map is not here (said why) */
 qboolean Sys_WebConnectRefused(const char *text); /* an OOB print while connecting:
                                             true if it refuses the connect */
 qboolean Sys_WebGameDataMissing(const char *gamedir); /* the server's game needs

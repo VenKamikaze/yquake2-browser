@@ -47,14 +47,8 @@
   var st = null;                  // the game's last network status (web.c)
   var overlayOpen = false;        // the start screen is up over a running game
   var lastEnded = '';             // the last end of a network game seen
-  var joined = '';                // the room this page plays in as a joiner, while it does
-  var leftRoom = { code: '', at: -1e9 };   // the room this page last stopped playing in as a joiner, and when
-  var joinTimer = 0;              // a join waiting for the host to let go of this player's old place
+  var lastRoom = '';              // the room the panel last showed ('' none)
 
-  // The host keeps a player who left as a "zombie" for 2 seconds (zombietime) and goes on sending to it; a joiner
-  // coming back to the same room from the same page in that time has the same address, and the old place's packets
-  // derail the new connection. A join right after leaving the same room waits that out (see PLAN.md, C6 notes).
-  var REJOIN_WAIT_MS = 2500;
 
   // ---- Codes and invite links ---------------------------------------------------------------------------------
 
@@ -118,20 +112,55 @@
     finally { if (stream) { try { FS.close(stream); } catch (e) { /* closed */ } } }
   }
 
+  // The maps in a .pk3 (a zip): the names in its central directory.
+  function pk3Maps(FS, path, out) {
+    var stream = null;
+    try {
+      stream = FS.open(path, 'r');
+      var size = FS.stat(path).size;
+      var tail = Math.min(size, 65557);           // the end record (22 bytes) and a comment of up to 64 KB
+      var end = new Uint8Array(tail);
+      FS.read(stream, end, 0, tail, size - tail);
+      var dv = new DataView(end.buffer), e = -1;
+      for (var i = tail - 22; i >= 0; i--) { if (dv.getUint32(i, true) === 0x06054b50) { e = i; break; } }
+      if (e < 0) { return; }
+      var count = dv.getUint16(e + 10, true), cdLen = dv.getUint32(e + 12, true), cdAt = dv.getUint32(e + 16, true);
+      if (cdAt + cdLen > size || cdLen > 64 * 1024 * 1024) { return; }
+      var cd = new Uint8Array(cdLen);
+      FS.read(stream, cd, 0, cdLen, cdAt);
+      var cv = new DataView(cd.buffer);
+      for (var at = 0, n = 0; n < count && at + 46 <= cdLen && cv.getUint32(at, true) === 0x02014b50; n++) {
+        var nameLen = cv.getUint16(at + 28, true), more = cv.getUint16(at + 30, true) + cv.getUint16(at + 32, true);
+        var s = '';
+        for (var k = 0; k < nameLen && k < 64 && at + 46 + k < cdLen; k++) { s += String.fromCharCode(cd[at + 46 + k]); }
+        var m = /^maps\/([A-Za-z0-9_]+)\.bsp$/i.exec(s);
+        if (m) { out[m[1].toLowerCase()] = true; }
+        at += 46 + nameLen + more;
+      }
+    } catch (err) { console.warn('could not read the map list of ' + path + ':', err); }
+    finally { if (stream) { try { FS.close(stream); } catch (err) { /* closed */ } } }
+  }
+
   function list(FS, dir) {
     try { return FS.readdir(dir).filter(function (n) { return n !== '.' && n !== '..'; }); } catch (e) { return []; }
   }
 
-  // The game directories with data (a pak) and their maps, from the game's data directory.
+  // The game directories with data (a .pak or .pk3, as web.c's web_has_paks counts them) and their maps, from the
+  // game's data directory. An official addon (ctf, xatrix, rogue) also needs its own game module there
+  // (DIR/game.wasm, C8): without it the game can't play it. Data a player adds (C7) must go into this data
+  // directory too, or web_has_paks and this must learn where it is.
   function readGames(FS, dataDir) {
     var found = {};
     list(FS, dataDir).forEach(function (g) {
       if (!WORD_RE.test(g)) { return; }
       var files = list(FS, dataDir + '/' + g);
-      var paks = files.filter(function (f) { return /\.pak$/i.test(f); });
+      var paks = files.filter(function (f) { return /\.(pak|pk3)$/i.test(f); });
       if (!paks.length) { return; }
+      if (g !== 'baseq2' && GAMES[g] && files.indexOf('game.wasm') < 0) { return; }
       var maps = {};
-      paks.sort().forEach(function (p) { pakMaps(FS, dataDir + '/' + g + '/' + p, maps); });
+      paks.sort().forEach(function (p) {
+        if (/\.pak$/i.test(p)) { pakMaps(FS, dataDir + '/' + g + '/' + p, maps); } else { pk3Maps(FS, dataDir + '/' + g + '/' + p, maps); }
+      });
       list(FS, dataDir + '/' + g + '/maps').forEach(function (f) {
         var m = /^([A-Za-z0-9_]+)\.bsp$/.exec(f);
         if (m) { maps[m[1].toLowerCase()] = true; }
@@ -231,32 +260,33 @@
 
   // ---- Plain words ----------------------------------------------------------------------------------------------
 
-  // What the end or failure of a network game means, for a player. text: the game's own words (web.c's "ended", or
-  // a room's error). The game's line stays under the plain one.
-  function plain(text) {
-    var t = String(text || '');
-    var m;
+  // What the end or failure of a network game means, for a player. reason: a fixed word the game (web.c) chose, never
+  // text from the host or anyone else; what: what it is about (a game's name, a map), shown as it is. The game's own
+  // line stays on its console.
+  var PLAIN = {
+    'no-room': 'There is no room with that code. Check the code, and that the host is still in the game.',
+    'room-full': 'The room is full: no more players can join it.',
+    'relay-limit': 'The relay is busy (too many rooms or players): try again later.',
+    'relay-unreachable': 'The relay cannot be reached. Check your connection and try again.',
+    'relay-lost': 'The connection to the relay was lost, so the game ended.',
+    'relay-other': 'The relay refused the game (it may be another version): try again later.',
+    'no-data': 'The host plays {}, and this page has no game data for it. Add its data first: nothing from a pak is sent between players.',
+    'no-map': 'The host is playing the map {}, which this page\'s game data does not include.',
+    'map-differs': 'The host\'s map {} is another version of the one this page has.',
+    'version': 'The host has a different version of the game, so you cannot play together. Both players need the same version.',
+    'full': 'The game is full: the host allows no more players.',
+    'refused': 'The host refused you: {}.',
+    'kicked': 'The host removed you from the game.',
+    'host-ended': 'The host ended the game.',
+    'dropped': 'The host ended the game, or dropped you from it.',
+    'frozen': 'This page was frozen for {} s (another program, or the browser, stopped it): the host has probably dropped you.',
+    'timeout': 'The host left, or can no longer be reached: it stopped answering.'
+  };
+  function plain(reason, what) {
+    var t = PLAIN[String(reason || '')];
     if (!t) { return ''; }
-    if (/no relay|has no relay configured/i.test(t)) { return 'This page offers no online games: it has no relay set up.'; }
-    if (/is not a room (code|address)/i.test(t)) { return 'That is not a room code. A room code is six letters and digits, such as K7M2QX.'; }
-    if (/no such room/i.test(t)) { return 'There is no room with that code. Check the code, and that the host is still in the game.'; }
-    if (/room is full/i.test(t)) { return 'The room is full: no more players can join it.'; }
-    if (/limit reached/i.test(t)) { return 'The relay is busy (too many rooms or players): try again later.'; }
-    if ((m = /the host plays (.+?) \((\w+)\), and this page has no game data for it/i.exec(t))) {
-      return 'The host plays ' + m[1] + ', and this page has no game data for it. Add its data first: game data is never sent between players.';
-    }
-    if (/different game version/i.test(t)) { return 'The host has a different version of the game, so you cannot play together. Both players need the same version.'; }
-    if (/game is full|Server is full/i.test(t)) { return 'The game is full: the host allows no more players.'; }
-    if ((m = /the host refused this player \("(.*)"\)/i.exec(t))) { return 'The host refused you: ' + m[1].replace(/\s*Connection refused\.$/, '').trim().replace(/^$/, 'no reason given') + '.'; }
-    if (/kicked this player/i.test(t)) { return 'The host removed you from the game.'; }
-    if (/the host ended the game \(/i.test(t)) { return 'The host ended the game.'; }
-    if (/the host ended the game or dropped/i.test(t)) { return 'The host ended the game, or dropped you from it.'; }
-    if (/this page was frozen/i.test(t)) { return 'This page was frozen (another program, or the browser, stopped it): the host has probably dropped you.'; }
-    if (/host stopped answering/i.test(t)) { return 'The host left, or can no longer be reached: it stopped answering.'; }
-    if (/went silent|session closed|room closed|Lost room/i.test(t)) { return 'The connection to the relay was lost, so the game ended.'; }
-    if (/relay unreachable|did not answer|timed out/i.test(t)) { return 'The relay cannot be reached. Check your connection and try again.'; }
-    if (/given up|disconnected/i.test(t)) { return ''; }
-    return '';
+    if (reason === 'refused' && !what) { what = 'no reason given'; }
+    return t.replace('{}', String(what || '?'));
   }
 
   // ---- The page's elements --------------------------------------------------------------------------------------
@@ -305,14 +335,8 @@
     message('', false);
     showPlain('');
     pending();
-    if (joinTimer) { clearTimeout(joinTimer); joinTimer = 0; }
     if (cfg.started()) {
-      var wait = kind === 'join' && code === leftRoom.code ? leftRoom.at + REJOIN_WAIT_MS - performance.now() : 0;
-      if (wait > 0) {
-        joinTimer = setTimeout(function () { joinTimer = 0; pending(); sendCommands(commandsFor(kind, code)); }, wait);
-      } else {
-        sendCommands(commandsFor(kind, code));
-      }
+      sendCommands(commandsFor(kind, code));
       closeOverlay();
     } else {
       cfg.start();
@@ -366,8 +390,6 @@
   function leave() {
     if (!cfg || !cfg.started()) { return; }
     var r = room();
-    if (joinTimer) { clearTimeout(joinTimer); joinTimer = 0; }
-    if (r && !r.hosting) { leftRoom = { code: r.code, at: performance.now() }; joined = ''; }
     sendCommands([r && r.hosting ? 'killserver' : 'disconnect']);
     intent = { kind: '', code: '', error: '' };
     openOverlay('You left the game.', false);
@@ -379,7 +401,8 @@
   function room() {
     if (!st) { return null; }
     var playing = st.client === 'active';
-    if (st.host && st.host.state === 'ready' && st.hostInGame) {
+    // announced by the game once the host's own player was in; it stays so while the room is ready (a map change)
+    if (st.host && st.host.state === 'ready' && st.announced && st.announced === st.host.room) {
       return { hosting: true, code: st.host.room, max: st.host.max, transport: st.host.transport };
     }
     if (st.join && st.join.state === 'ready' && playing && /^room:/i.test(st.server || '')) {
@@ -404,8 +427,9 @@
     // the game's limit, and the room's if it is smaller (the relay's -max-members, the host included)
     var most = st.maxPlayers > 0 ? st.maxPlayers : 0;
     if (r.max > 0 && (!most || r.max < most)) { most = r.max; }
-    setText('roomcount', 'Players: ' + names.length + (most ? ' of ' + most : '') + (names.length ? ':' : ''));
-    setText('roomnames', names.join(', '));
+    var count = st.playerCount > names.length ? st.playerCount : names.length;   // the game lists 32 at most
+    setText('roomcount', 'Players: ' + count + (most ? ' of ' + most : '') + (count ? ':' : ''));
+    setText('roomnames', names.join(', ') + (count > names.length ? ' and ' + (count - names.length) + ' more' : ''));
     var what = [];
     if (st.game && GAMES[st.game]) { what.push(GAMES[st.game]); }
     if (st.map) { what.push('map ' + st.map); }
@@ -428,16 +452,17 @@
   // page.js calls this with every network status of the game (web.c).
   function netStatus(status) {
     st = status;
-    var r = room();
-    var now = r && !r.hosting ? r.code : '';
-    if (joined && now !== joined) { leftRoom = { code: joined, at: performance.now() }; }
-    joined = now;
     var ended = st.client === 'disconnected' ? st.ended || '' : '';
-    var he = st.host && st.host.state === 'failed' ? st.host.error || '' : '';
+    var he = st.host && st.host.state === 'failed' ? st.host.reason || '' : '';
     var p = '';
-    if (ended) { p = plain(ended); }
-    else if (he) { p = plain(he); if (p) { p += ' The game tries again by itself.'; } }
+    if (ended) { p = plain(st.endedReason, st.endedWhat); }
+    else if (he) { p = plain(he, ''); if (p) { p += ' The game tries again by itself.'; } }
     showPlain(p);
+    // in a room again (the game's console or menu, while the start screen was up): back to the game
+    var r = room();
+    var now = r ? (r.hosting ? 'host:' : 'join:') + r.code : '';
+    if (now && now !== lastRoom && overlayOpen) { closeOverlay(); }
+    lastRoom = now;
     // a network game ended, or a connect failed: the start screen comes up to try again, with the plain words
     if (ended !== lastEnded) {
       lastEnded = ended;

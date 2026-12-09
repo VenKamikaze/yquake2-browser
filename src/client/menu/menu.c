@@ -73,6 +73,15 @@ qboolean m_entersound; /* play after drawing a frame, so caching won't disrupt t
 static menuframework_s *m_layers[MAX_MENU_DEPTH];
 static int m_menudepth;
 
+#ifdef __EMSCRIPTEN__
+/* how many menus are open (web.c's stats, for the page's tests) */
+int
+M_WebMenuDepth(void)
+{
+	return m_menudepth;
+}
+#endif
+
 static menupopup_s m_popup;
 
 static menuframework_s *
@@ -4238,8 +4247,10 @@ M_RelayConfigured(void)
 static void
 JoinRoomFunc(void *self)
 {
-	char buffer[128];
+	char buffer[128], text[64], bare[8];
 	const char *code = s_joinserver_room_field.buffer;
+	char *rest;
+	size_t n;
 
 	while (*code == ' ')
 	{
@@ -4251,13 +4262,33 @@ JoinRoomFunc(void *self)
 		code += 5;
 	}
 
-	if (!*code)
+	Q_strlcpy(text, code, sizeof(text));
+
+	for (n = strlen(text); (n > 0) && (text[n - 1] == ' '); n--)
+	{
+		text[n - 1] = '\0';
+	}
+
+	if (!text[0])
 	{
 		return;
 	}
 
-	/* NET_StringToAdr reports a bad code on the console */
-	Com_sprintf(buffer, sizeof(buffer), "connect \"room:%s\"\n", code);
+	/* only a room code, and after it at most the host's address in the
+	   room (CODE/10.0.0.1:PORT): nothing that could end the command */
+	if ((rest = strchr(text, '/')))
+	{
+		*rest++ = '\0';
+	}
+
+	if (!NET_BareRoomCode(text, bare) || (rest && (!*rest || (strspn(rest, "0123456789.:") != strlen(rest)))))
+	{
+		Com_Printf("\"%s\" is not a room code: the code is 6 letters and digits, such as K7M2QX.\n",
+				s_joinserver_room_field.buffer);
+		return;
+	}
+
+	Com_sprintf(buffer, sizeof(buffer), "connect room:%s%s%s\n", bare, rest ? "/" : "", rest ? rest : "");
 	Cbuf_AddText(buffer);
 	M_ForceMenuOff();
 }

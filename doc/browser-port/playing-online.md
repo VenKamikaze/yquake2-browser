@@ -12,8 +12,9 @@ Adapted from doomlegacy-browser doco/browser/playing-online.md.
 1. Open the page and wait for "Click to start". With a relay, the start
    screen has **Your name** (what the others see; this browser keeps it) and
    **Host an online game** with its choices:
-   - **Game**: the game directories that have data on this page (`baseq2`,
-     and an addon such as The Reckoning only when its data is there);
+   - **Game**: the game directories that have data (a `.pak` or `.pk3`) on
+     this page: `baseq2`, a mod, and an addon such as The Reckoning only
+     when its data and its game module are both there;
    - **Mode**: deathmatch or co-op;
    - **Map**: the maps in that game's data, no others;
    - **Players**: at most 8 in deathmatch (the relay's room size), 4 in
@@ -73,10 +74,14 @@ too. A dedicated server on a port other than 27910 is joined with
 
 ## Both players need the same game
 
-- **The same game data.** Game data is never sent between players: not a
-  map, not a model, nothing from a pak. A joiner without the data for the
-  host's game (an addon such as The Reckoning) is told so and does not
-  connect.
+- **The same game data.** Nothing from a pak (`.pak`, `.pk3`) is ever sent
+  to a player in a relay room, whether the host is a page or the native
+  game: not a map, not a model, not a sound. A joiner without the host's
+  map, or without the data for the host's game (an addon such as The
+  Reckoning), is told which and does not get in. Loose files are another
+  matter: a custom map or model that the host has as a plain file in its
+  game directory is sent as Quake II always did. Players on plain UDP
+  (no relay, native only) get what they always got.
 - **The same version.** A host of another protocol version refuses the
   joiner. Use the same release of the page and the native game.
 
@@ -91,15 +96,19 @@ back after a failure; the game's own line is on its console.
 | That is not a room code | Not six letters and digits from the alphabet above, or not an invite link with `?join=CODE`. |
 | There is no room with that code | The host has left, or the code is wrong. |
 | The room is full | The relay's limit for a room (8 by default) is reached. |
-| The game is full: the host allows no more players | The host's player limit (`maxclients`). A player who just left keeps a place for 2 more seconds. |
+| The game is full: the host allows no more players | The host's player limit (`maxclients`). The game asks once more 3 s later before it says so (a player who just left keeps a place for 2 s). |
 | The relay is busy | The relay has too many rooms or players: try later. |
 | The relay cannot be reached | Check your connection; the relay may be down. About 5 s. A host tries again by itself. |
 | The connection to the relay was lost, so the game ended | The relay went away or ended the session. |
-| The host ended the game | The host left (Leave game, quit, a new map in another game). |
+| The host ended the game | The host left (Leave game, quit, another game). |
 | The host ended the game, or dropped you from it | The host's game ended you without saying why. |
 | The host left, or can no longer be reached | The host's tab closed or its computer stopped answering: the line under the picture counts the seconds; the game ends after the timeout. |
 | The host removed you from the game | You were kicked. |
 | The host has a different version of the game | The protocol versions differ. |
 | The host plays X, and this page has no game data for it | Add that game's data first. |
+| The host is playing the map X, which this page's game data does not include | The map is in the host's pak (never sent), or the host sends no maps. |
+| The host's map X is another version of the one this page has | Both need the same map file. |
+| The host refused you: ... | The host's game said no (its own reason, if it gave one). |
+| The relay refused the game | The relay answered with an error of its own (another version of the relay, say). |
 | This page was frozen | The browser or the computer stopped this page for a while; the host has probably dropped you. |
 | You left the game | You pressed Leave game. |

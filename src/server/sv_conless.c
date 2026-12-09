@@ -225,8 +225,29 @@ SVC_DirectConnect(void)
 	/* if there is already a slot for this ip, reuse it */
 	for (i = 0, cl = svs.clients; i < maxclients->value; i++, cl++)
 	{
-		if (cl->state < cs_connected)
+		if (cl->state == cs_free)
 		{
+			continue;
+		}
+
+		if (cl->state == cs_zombie)
+		{
+			/* A player in a relay room who left and comes back within
+			   zombietime has the same room address and qport: packets
+			   for the new connection would go to the zombie (it comes
+			   first in SV_ReadPackets) and the zombie's to the client,
+			   whose new netchan takes their sequence numbers; it never
+			   got in. The relay vouches for the address, so the place
+			   is given back at once. Plain UDP: unchanged. */
+			if ((adr.type == NA_VNET) &&
+				NET_CompareBaseAdr(adr, cl->netchan.remote_address) &&
+				(cl->netchan.qport == qport))
+			{
+				Com_Printf("%s:reconnect (its old place)\n", NET_AdrToString(adr));
+				newcl = cl;
+				goto gotnewcl;
+			}
+
 			continue;
 		}
 
@@ -259,11 +280,23 @@ SVC_DirectConnect(void)
 				return;
 			}
 
-			if (!NET_IsLocalAddress(adr))
+			/* a relay room player (vnet) connecting anew from the
+			   address and qport of a place still in use: the client
+			   was restarted or left without the server hearing it; it
+			   takes the place over (no reconnect limit: the relay
+			   vouches for the address, and the challenge for the
+			   player) */
+			if (!NET_IsLocalAddress(adr) && (adr.type != NA_VNET))
 			{
 				Com_DPrintf("%s:reconnect rejected : too soon\n",
 						NET_AdrToString(adr));
 				return;
+			}
+
+			if ((adr.type == NA_VNET) && (cl->state == cs_spawned))
+			{
+				/* the old player leaves the game first (its body) */
+				ge->ClientDisconnect(CL_EDICT(cl));
 			}
 
 			Com_Printf("%s:reconnect\n", NET_AdrToString(adr));
@@ -292,6 +325,12 @@ SVC_DirectConnect(void)
 	}
 
 gotnewcl:
+
+	/* a place taken over may still hold a download */
+	if ((newcl != &temp) && newcl->download)
+	{
+		FS_FreeFile(newcl->download);
+	}
 
 	/* build a new connection  accept the new client this
 	   is the only place a client_t is ever initialized */

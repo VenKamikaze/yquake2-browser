@@ -31,6 +31,17 @@
  *   --drop-connect N         ignore the first N client_connect answers, as
  *                            if they were lost (the probe sends connect
  *                            again, from the same address and qport)
+ *   --download FILE          (with --connect) ask for FILE over the netchan
+ *                            ("download FILE", as a client lacking it does);
+ *                            prints "probe: download FILE: refused" or
+ *                            "probe: download FILE: sent, N bytes in the
+ *                            first chunk (P%)"
+ *   --qport N                the netchan's qport (default: from the pid), as
+ *                            a client restarted in the same page keeps it
+ *   --rejoin                 (with --connect) after the disconnect, at once
+ *                            challenge, connect and --download again from
+ *                            the same address and qport with a new netchan
+ *                            ("probe: client_connect again")
  *   --hold MS                at the end stay MS ms (in the room, connected)
  *   --join-only              only join the room (and stay --hold ms)
  *   --fake-host "TEXT"       instead of all that: host a room (its code on
@@ -431,6 +442,12 @@ Probe_FakeHost(const char *relay, const char *text)
 				}
 			}
 
+			if (len >= (int)sizeof(reply) - 4)
+			{
+				printf("q2probe: --fake-host: the text is too long\n");
+				return 2;
+			}
+
 			if (len > 0)
 			{
 				memset(reply, 0xff, 4);
@@ -446,6 +463,103 @@ Probe_FakeHost(const char *relay, const char *text)
 	return 0;
 }
 
+/* --download: "download FILE" over the netchan (sequence *seq on), until
+   the server answers; 0, 2 a bad name, or 4 with no answer in time */
+static int
+Probe_Download(const char *download, int qport, int *seq)
+{
+	/* netchan: sequence, ack 0, qport, clc_stringcmd "download FILE",
+	   a new sequence on every try (one already seen is dropped);
+	   the answer: the server's packet starting with svc_download
+	   ([short] chunk size, -1 refused; [byte] percent; the chunk) */
+	byte pkt[MAX_QPATH + 32], buf[4096];
+	int n, len, start = Sys_Milliseconds(), last = start - 1000;
+	short size;
+	qboolean done = false;
+
+	if (strlen(download) > MAX_QPATH)
+	{
+		printf("q2probe: --download: the name is too long\n");
+		return 2;
+	}
+
+	while (!done)
+	{
+		if (Sys_Milliseconds() - last >= 1000)
+		{
+			memset(pkt, 0, sizeof(pkt));
+			pkt[0] = *seq & 0xff;
+			pkt[1] = (*seq >> 8) & 0xff;
+			(*seq)++;
+			len = 8;
+			pkt[len++] = qport & 0xff;
+			pkt[len++] = (qport >> 8) & 0xff;
+			pkt[len++] = clc_stringcmd;
+			len += snprintf((char *)pkt + len, sizeof(pkt) - len, "download %s", download) + 1;
+			Probe_Send(pkt, len);
+			last = Sys_Milliseconds();
+		}
+
+		while (!done && ((n = Probe_Receive(buf, sizeof(buf))) > 0))
+		{
+			if ((*(int *)buf == -1) || (n < 11) || (buf[8] != svc_download))
+			{
+				continue;
+			}
+
+			size = (short)(buf[9] | (buf[10] << 8));
+
+			if (size < 0)
+			{
+				printf("probe: download %s: refused\n", download);
+			}
+			else
+			{
+				printf("probe: download %s: sent, %d bytes in the first chunk (%d%%)\n",
+						download, (int)size, buf[11]);
+			}
+
+			done = true;
+		}
+
+		if (!done && (Sys_Milliseconds() - start > timeout_ms))
+		{
+			printf("probe: no answer to download %s in %d s\n", download, timeout_ms / 1000);
+			return 4;
+		}
+
+		Probe_Sleep(1);
+	}
+
+	return 0;
+}
+
+/* "disconnect" over the netchan, with sequence seq */
+static void
+Probe_Disconnect(int qport, int seq)
+{
+	byte pkt[32], reply[4096];
+	int i, len = 0;
+
+	memset(pkt, 0, sizeof(pkt));
+	pkt[0] = seq & 0xff;
+	pkt[1] = (seq >> 8) & 0xff;
+	len = 8;
+	pkt[len++] = qport & 0xff;
+	pkt[len++] = (qport >> 8) & 0xff;
+	pkt[len++] = clc_stringcmd;
+	memcpy(pkt + len, "disconnect", 11);
+	len += 11;
+
+	for (i = 0; i < 3; i++)
+	{
+		Probe_Send(pkt, len);
+		Probe_Receive(reply, sizeof(reply));
+	}
+
+	printf("probe: disconnect sent\n");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -453,8 +567,10 @@ main(int argc, char **argv)
 	const char *password = "x";
 	const char *rcon = NULL;
 	const char *fake_text = NULL;
+	const char *download = NULL;
+	int seq = 1, qport_arg = -1;
 	qboolean do_connect = false, check_cvarlist = false, strict = false;
-	qboolean join_only = false;
+	qboolean join_only = false, rejoin = false;
 	int long_len = 0, hold_ms = 0;
 	int i, n, challenge, qport;
 	char reply[4096];
@@ -496,6 +612,14 @@ main(int argc, char **argv)
 		{
 			drop_connect = atoi(argv[++i]);
 		}
+		else if (!strcmp(argv[i], "--qport") && (i + 1 < argc))
+		{
+			qport_arg = atoi(argv[++i]) & 0xffff;
+		}
+		else if (!strcmp(argv[i], "--download") && (i + 1 < argc))
+		{
+			download = argv[++i];
+		}
 		else if (!strcmp(argv[i], "--connect"))
 		{
 			do_connect = true;
@@ -513,6 +637,10 @@ main(int argc, char **argv)
 			fake_text = argv[++i];
 			fake_host = true;
 		}
+		else if (!strcmp(argv[i], "--rejoin"))
+		{
+			rejoin = true;
+		}
 		else if (!strcmp(argv[i], "--join-only"))
 		{
 			join_only = true;
@@ -527,8 +655,8 @@ main(int argc, char **argv)
 		}
 		else
 		{
-			printf("usage: q2probe [--relay HOST:PORT] [--connect [--drop-connect N]] [--long N] [--rcon CMD]\n"
-				   "               [--password PW] [--check-cvarlist [--strict]] [--join-only --hold MS]\n"
+			printf("usage: q2probe [--relay HOST:PORT] [--connect [--drop-connect N] [--download FILE] [--qport N] [--rejoin]]\n"
+				   "               [--long N] [--rcon CMD] [--password PW] [--check-cvarlist [--strict]] [--join-only --hold MS]\n"
 				   "               [--timeout S] [--quiet MS] [--verbose] room:CODE|udp:HOST:PORT\n"
 				   "       q2probe --relay HOST:PORT --fake-host TEXT [--timeout S]\n");
 			return 2;
@@ -548,6 +676,11 @@ main(int argc, char **argv)
 
 	/* netchan's qport: anything, but not the same in every run */
 	qport = (int)((unsigned)getpid() * 2654435761u >> 16) & 0xffff;
+
+	if (qport_arg >= 0)
+	{
+		qport = qport_arg;
+	}
 
 	if (!strncmp(target, "udp:", 4))
 	{
@@ -652,6 +785,11 @@ main(int argc, char **argv)
 				PROTOCOL_VERSION, qport, challenge);
 		Probe_Ask(text, n, "client_connect", reply, sizeof(reply));
 		printf("probe: client_connect\n");
+	}
+
+	if (do_connect && download && ((n = Probe_Download(download, qport, &seq)) != 0))
+	{
+		return n;
 	}
 
 	if (long_len > 0)
@@ -850,26 +988,29 @@ main(int argc, char **argv)
 
 	if (do_connect)
 	{
-		/* netchan: sequence 1, ack 0, qport, clc_stringcmd "disconnect" */
-		byte pkt[32];
-		int len = 0;
+		Probe_Disconnect(qport, seq);
+	}
 
-		memset(pkt, 0, sizeof(pkt));
-		pkt[0] = 1;
-		len = 8;
-		pkt[len++] = qport & 0xff;
-		pkt[len++] = (qport >> 8) & 0xff;
-		pkt[len++] = clc_stringcmd;
-		memcpy(pkt + len, "disconnect", 11);
-		len += 11;
+	/* --rejoin: at once the same again from the same room address and
+	   qport, a new netchan (sequences from 1), as a page does that
+	   leaves a game and joins it again */
+	if (do_connect && rejoin)
+	{
+		Probe_Ask("getchallenge\n", 13, "challenge", reply, sizeof(reply));
+		challenge = atoi(reply + 10);
+		n = snprintf(text, sizeof(text),
+				"connect %d %d %d \"\\name\\q2probe\\skin\\male/grunt\\rate\\25000\\msg\\1\\hand\\2\"\n",
+				PROTOCOL_VERSION, qport, challenge);
+		Probe_Ask(text, n, "client_connect", reply, sizeof(reply));
+		printf("probe: client_connect again\n");
+		seq = 1;
 
-		for (i = 0; i < 3; i++)
+		if (download && ((n = Probe_Download(download, qport, &seq)) != 0))
 		{
-			Probe_Send(pkt, len);
-			Probe_Receive((byte *)reply, sizeof(reply));
+			return n;
 		}
 
-		printf("probe: disconnect sent\n");
+		Probe_Disconnect(qport, seq);
 	}
 
 	/* let the last datagrams leave before the context goes */
