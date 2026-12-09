@@ -993,12 +993,14 @@ sequential is safer.
   - Commands: `node tests/web/netplay.js [--list] [SCENARIO...]` (every
     scenario but `real-hidden`, about 12 min with the default
     `NETPLAY_PLAY=30`): `pair`, `pair-wt`, `native-joiners`, `native-host`,
-    `impaired`, `hidden-host`, `hidden-joiner`, `hidden-both`,
-    `hidden-local`, `frozen-short`, `frozen-long`, `frozen-host`;
+    `impaired`, `hidden-host`, `hidden-joiner`, `hidden-both`, `csp-self`,
+    `csp-none`, `hidden-local`, `frozen-short`, `frozen-long`,
+    `frozen-host`;
     `xvfb-run -a node tests/web/netplay.js real-hidden`
     (`NETPLAY_REAL_SECS`, default 60). Failure proofs:
     `NETPLAY_SABOTAGE=nowake|noticker|nogate` (the header of the test says
-    which checks each must fail). The test builds the relay and `q2probe`
+    which checks each must fail); `NETPLAY_SABOTAGE=tickeronly` is a
+    measurement (no wake; nothing should fail). The test builds the relay and `q2probe`
     when missing (via `tests/net/lib.sh`), starts the relay on
     `127.0.0.1:0` with `-dev-cert`, runs `q2ded` and the native client as
     nobody, and stops everything it started. It needs `build-web/release`,
@@ -1016,6 +1018,7 @@ sequential is safer.
     the browser: it printed "Can't reach 192.246.40.37" at every map);
     `web/page.js`, `index.html`,
     `page.css`, `config.js` (relay rules, status line `#net`, test knobs);
+    new `web/ticker.js` (the ticker worker);
     `tests/web/netplay.js` (adapted from `DL:tests/web/netplay.js`).
   - **The hidden-tab driver (deviation from D10: a worker ticker).**
     Measured in a really hidden tab (headed Chromium 1243 under Xvfb, the
@@ -1027,8 +1030,20 @@ sequential is safer.
     room whose players are all hidden (or one with no datagrams for a
     while) only has the timers: 1 server frame a second (`noticker`
     proof: 1.0 frames/s). So a pass is run by any of: the wake, a
-    Blob-URL worker ticking every 50 ms (only while hidden), a 250 ms
-    timer chain (last resort, e.g. a CSP that refuses `blob:` workers).
+    worker ticking every 50 ms (only while hidden), a 250 ms timer chain
+    (last resort). The worker is `web/ticker.js` (`Module.q2TickerUrl`;
+    a site with `worker-src 'self'` allows it), else the same code from a
+    `blob:` URL; a source that fails (refused by a content security
+    policy, missing) is never tried again in that page, so a strict policy
+    costs two refused tries (two console errors, two reports if the site
+    collects them) per page, not one per pass (the first version retried
+    on every pass: ~50 a second). Under `worker-src 'none'` the wake and
+    the timer remain: a hidden host with a visible joiner still runs 10
+    frames/s (`csp-none`); a room whose players are all hidden then runs
+    ~2 frames/s, as `noticker` shows. What the wake adds over the ticker
+    (`tickeronly`, hidden-host, 15 s): 29 passes/s instead of 93, the
+    joiner's ping as `status` gives it 49 ms instead of 22 (the ping is
+    noisy: 35 to 80 ms with both pages shown).
     A pass runs only while `document.hidden` and `NETV_Active()` (a room
     connecting or ready, or a host between two attempts); it is a full
     `Sys_WebFrame` with `SCR_UpdateScreen` returning at once
@@ -1036,13 +1051,20 @@ sequential is safer.
     for more than `WEB_MAX_FRAME_USEC`); a Quake II server runs at most one
     100 ms frame per call anyway, so nothing bursts after a gap.
     `Module.q2Hidden` keeps the counters (wakes, passes by wake, ticker,
-    timer, longest gap, draws left out).
+    timer, longest gap, draws left out, ticker tries and failures). Sound
+    is off in hidden passes (`S_Activate(false)`: no listener update
+    without a drawn view, the mixer buffer cleared) and on again when the
+    page is shown, unless it was off before (`s_muteonfocusloss`).
+    The page stops the driver when the game exits or crashes.
   - **The listen server's clock (a fix in shared code, native too).**
     `Qcommon_Frame` handed `SV_Frame` the whole `servertimedelta` and
     zeroed it; `SV_Frame` counts whole milliseconds, so every packet frame
     lost up to 1 ms: a listen server ran about 4% slow (9.6 frames/s at
     60 frames a second, below the 90% check under load). It now keeps the
-    remainder, as the dedicated frame below it already did.
+    remainder, as the dedicated frame below it already did. The client's
+    clock (`cl.time`, `CL_Frame`'s `timedelta`) lost its remainder the
+    same way (a listen host's client ran ~4% behind its server); it keeps
+    it too. A native `timedemo 1` of `q2demo1.dm2` still runs 633 frames.
   - **The page's relay (D15), and a hole closed.** `config.js` `relay`
     (ws:// or wss://, at most 255 characters) is the relay; `relay=`,
     `relay_wt=` and `relay_cert=` (64 hex digits) count only on a test
@@ -1062,8 +1084,13 @@ sequential is safer.
     players join with ...", "Joining room X...", "In room X (transport).",
     "The host stopped answering N s ago." (more than 3 s of silence), and
     after a remote game "The network game ended: <why>" (the server's
-    disconnect, a timeout, or the room's error; `Sys_WebNetNote` from
-    `cl_network.c`/`cl_parse.c`). `window.q2Net` holds the last status for
+    disconnect, a timeout, or the room's error; `Sys_WebNetNote` and
+    `Sys_WebNetTimedOut` from `cl_parse.c`/`cl_network.c`). When the page
+    itself was frozen (a pass 3 s or more after the last) and nothing new
+    came after the thaw, the line says "This page was frozen for N s: the
+    host may have dropped this player." and the end "this page was frozen
+    for N s; the host has probably dropped this player" instead of
+    blaming the host. `window.q2Net` holds the last status for
     tests and C6.
   - Minimal hooks for C6 (not a UI): `q2Test.command(text)` /
     `Module.q2Commands` (console commands run at the start of a frame),
@@ -1081,9 +1108,22 @@ sequential is safer.
     (as `DL`) checks the engine's side (passes, no drawing, the server's
     rate under a 1 s timer floor, with failure proofs); only
     `real-hidden` shows the browser's throttling. Firefox and Safari were
-    not tried. A page hidden before its first frame (opened in a
-    background tab) does not start the game until shown (no pass without
-    a network game).
+    not tried.
+  - **For C6:** a page hidden before its first frame (opened in a
+    background tab) does not start the game until shown: there are no
+    passes without a network game, and none is running yet. A "Host"
+    click followed at once by a switch to another tab must still create
+    the room (start the room before the game's first frame, or run passes
+    while a host or join request is pending); C6 must handle or test it.
+  - The test waits for the host's own player to be in the game before
+    anyone joins (`hostRoom`). A player connecting while the host's
+    client is still loading can overflow the server's reliable buffer for
+    the host (1384 bytes: the long first configstrings chunk plus the
+    newcomer's configstring): the server drops the host's client, which
+    reconnects by itself and misses what was said meanwhile. That made
+    `native-joiners` fail about one run in three (the host never logged
+    "native entered the game"); Quake II behaves the same natively, so the
+    engine is unchanged.
   - Results (`NETPLAY_PLAY=30`):
     - `node tests/web/netplay.js`: 129 checks, 0 failed. `pair` and
       `pair-wt` (relay-ws / relay-wt): host server 10.0 frames/s, joiner

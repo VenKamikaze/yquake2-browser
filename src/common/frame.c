@@ -818,8 +818,12 @@ Qcommon_Frame(int usec)
 
 	// Run the client frame.
 	if (packetframe || renderframe) {
-		CL_Frame(packetdelta, renderdelta, clienttimedelta, packetframe, renderframe);
-		clienttimedelta = 0;
+		// The client's clock counts whole milliseconds too (cl.time):
+		// the rest goes to the next frame, as for the server above, or
+		// a listen server's client falls behind its server.
+		CL_Frame(packetdelta, renderdelta, clienttimedelta - clienttimedelta % 1000,
+				packetframe, renderframe);
+		clienttimedelta %= 1000;
 	}
 
 

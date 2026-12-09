@@ -288,7 +288,8 @@ client_case() {
 }
 
 # t_client NAME ARGS...: the native client under xvfb-run, as nobody, HOME
-# in $t_tmp/NAME; sets client_pid and client_dir
+# in $t_tmp/NAME; sets client_pid and client_dir. xvfb-run's own directory
+# goes in $t_tmp (TMPDIR): stopped by a signal, xvfb-run leaves it behind.
 t_client() {
 	local name="$1"; shift
 	local run=() group
@@ -299,7 +300,7 @@ t_client() {
 		chown -R "nobody:$group" "$client_dir"
 		run=(setpriv --reuid=nobody --regid="$group" --clear-groups)
 	fi
-	( ulimit -f 262144; cd "$client_dir" && exec env HOME="$client_dir" SDL_AUDIODRIVER=dummy \
+	( ulimit -f 262144; cd "$client_dir" && exec env HOME="$client_dir" TMPDIR="$t_tmp" SDL_AUDIODRIVER=dummy \
 		xvfb-run -a -s "-ac -screen 0 640x480x24" stdbuf -oL "${run[@]}" "$root/release/quake2" \
 		-datadir "$q2_data" +set vid_fullscreen 0 +set r_mode 4 +set s_initsound 0 +set cl_maxfps 60 \
 		+set vid_maxfps 60 "$@" < /dev/null > "$client_dir/out.txt" 2>&1 ) &

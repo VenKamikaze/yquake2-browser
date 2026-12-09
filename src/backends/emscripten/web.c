@@ -34,16 +34,24 @@
  *     dedicated worker's timers are not throttled with the page's), so
  *     the server's 10 Hz frames and vnet's own deadlines go on when no
  *     datagram comes (a room whose players are all hidden, a host
- *     waiting for joiners). Where a worker can't be made (a page's
- *     content security policy) the wake and the timer below remain;
+ *     waiting for joiners). The worker is the page's own file
+ *     (Module.q2TickerUrl, web/ticker.js: a site whose content security
+ *     policy says worker-src 'self' allows it), else the same code from
+ *     a blob: URL. Each is tried at most once per page: one that fails
+ *     (a policy that refuses it, a missing file) is not tried again, as
+ *     every refused try is a console error and maybe a report sent to
+ *     the site. Without a worker the wake and the timer below remain;
  *   - a timer of 250 ms (which the browser stretches) as the last resort.
  *
  * A hidden pass is an ordinary Sys_WebFrame(): Qcommon_Frame with the
  * elapsed time clamped (frame.c), but nothing is drawn (Sys_WebDraw):
  * the server and the client run, read and send as in any frame. A hidden
  * single-player game, or a hidden page without a network game, gets no
- * passes: it pauses as before. Module.q2Hidden.stat counts what happened
- * for the tests. Design: doc/browser-port/PLAN.md D10 and C5; it follows
+ * passes: it pauses as before. Sound is off during hidden passes
+ * (S_Activate: the listener is not updated without a drawn view, and
+ * nobody listens), on again when the page is shown.
+ * Module.q2Hidden.stat counts what happened for the tests. Design:
+ * doc/browser-port/PLAN.md D10 and C5; it follows
  * the Doom Legacy browser port (doomlegacy-browser src/sdl/i_web.c: the
  * wake through a MessageChannel, the hidden pass, the counters).
  *
@@ -70,12 +78,24 @@
 /* the ticker's period: 20 passes a second keep the server's 10 Hz */
 #define WEB_TICK_MS 50
 
+/* A pass this long after the last one: the page was frozen (a busy
+   script, a debugger, a suspended tab), not merely slow. */
+#define WEB_FROZEN_MS 3000
+
+/* the sound's switch (sound.c): S_Activate sets it, focus loss too */
+extern qboolean s_active;
+
 static qboolean web_page_hidden;    /* document.hidden in this pass */
 static qboolean web_hidden;         /* a pass for a hidden tab: draw nothing */
 static unsigned int web_frames;
 static unsigned int web_hidden_frames;
 static unsigned int web_skipped;    /* screen updates left out while hidden */
 static unsigned int web_drawn_hidden; /* screen updates while the page was hidden */
+
+static qboolean web_muted;          /* sound turned off for hidden passes */
+static int web_last_pass;           /* Sys_Milliseconds() of the last pass */
+static int web_freeze_ms;           /* the last freeze in this network game */
+static int web_thaw_at;             /* ... ended then */
 
 static char web_note[256];          /* why the client's network game ends */
 static char web_ended[256];         /* how the last one ended, for the page */
@@ -93,10 +113,20 @@ EM_JS(void, web_install, (int tick_ms), {
 	}
 	var s = Module.q2Hidden = {
 		stat: { wakes: 0, wakesLet: 0, passes: 0, byWake: 0, byTick: 0, byTimer: 0, idle: 0,
-				maxGapMs: 0, ticker: "" },
-		posted: false, timer: 0, worker: null, url: "", last: 0, stopped: false
+				maxGapMs: 0, ticker: "", tickerTries: 0, tickerFailures: [] },
+		posted: false, timer: 0, worker: null, url: "", last: 0, stopped: false,
+		sources: [], source: 0
 	};
 	var chan = new MessageChannel();
+	/* The ticker's code: the same as web/ticker.js (the period comes in
+	   the first message). */
+	var TICKER = "var t = 0; onmessage = function (e) { clearInterval(t); " +
+		"t = setInterval(function () { postMessage(0); }, +e.data || 50); };";
+
+	if (typeof Module.q2TickerUrl === "string" && Module.q2TickerUrl) {
+		s.sources.push(Module.q2TickerUrl);
+	}
+	s.sources.push("blob");
 
 	function stopTicker() {
 		if (s.worker) {
@@ -108,21 +138,48 @@ EM_JS(void, web_install, (int tick_ms), {
 			s.url = "";
 		}
 	}
+	/* The ticker from this source failed: never again (the next pass
+	   tries the next source, if any). */
+	function tickerFailed(src, why) {
+		s.stat.tickerFailures.push(src + ": " + why);
+		s.stat.ticker = "none: " + why;
+		if (s.sources[s.source] === src) {
+			s.source++;
+		}
+		stopTicker();
+	}
 	function startTicker() {
-		if (s.worker || s.stopped || Module.q2NoTicker) {
+		if (s.worker || s.stopped || Module.q2NoTicker || s.source >= s.sources.length) {
 			return;
 		}
+		var src = s.sources[s.source], w;
+		s.stat.tickerTries++;
 		try {
-			s.url = URL.createObjectURL(new Blob(['setInterval(function () { postMessage(0); }, ' +
-				tick_ms + ');'], { type: 'text/javascript' }));
-			s.worker = new Worker(s.url);
-			s.worker.onmessage = function () { pass('byTick'); };
-			s.worker.onerror = function () { s.stat.ticker = 'failed'; stopTicker(); };
-			s.stat.ticker = 'worker';
+			if (src === "blob") {
+				s.url = URL.createObjectURL(new Blob([TICKER], { type: "text/javascript" }));
+			}
+			w = new Worker(src === "blob" ? s.url : src);
 		} catch (e) {
-			s.stat.ticker = 'none: ' + (e && e.message ? e.message : e);
-			stopTicker();
+			tickerFailed(src, e && e.message ? e.message : String(e));
+			return;
 		}
+		s.worker = w;
+		w.onmessage = function () {
+			if (s.worker === w) {
+				pass("byTick");
+			}
+		};
+		/* a refused or missing script (also after construction) */
+		w.onerror = function (e) {
+			if (e && e.preventDefault) {
+				e.preventDefault();
+			}
+			if (s.worker === w) {
+				tickerFailed(src, (e && e.message) || "the worker failed");
+			}
+		};
+		w.postMessage(tick_ms);
+		s.stat.ticker = "worker (" + (src === "blob" ? "blob" : "file") + ")";
 	}
 	/* One pass, if the page is hidden: the game decides whether a
 	   network game is under way (1: it ran a pass). */
@@ -211,6 +268,12 @@ EM_JS(int, web_doc_hidden, (void), {
 	return (typeof document !== 'undefined' && document.hidden) ? 1 : 0;
 });
 
+/* A failure proof of the tests (page.js nogate=1): hidden passes
+   without a network game too. */
+EM_JS(int, web_no_gate, (void), {
+	return Module.q2NoGate ? 1 : 0;
+});
+
 EM_JS(void, web_wake, (void), {
 	if (Module.q2Hidden) {
 		Module.q2Hidden.wake();
@@ -230,7 +293,7 @@ EM_JS(char *, web_next_command, (void), {
 
 EM_JS(void, web_stats, (int frames, int hidden_frames, int skipped, int drawn_hidden,
 		int net_active, int sv_frame, int sv_clients, int cl_state, int cl_serverframe,
-		int cl_silent_ms), {
+		int cl_silent_ms, int freeze_ms, int since_thaw_ms), {
 	var o = Module.q2Stats || (Module.q2Stats = {});
 	o.frames = frames;
 	o.hiddenFrames = hidden_frames;
@@ -242,6 +305,8 @@ EM_JS(void, web_stats, (int frames, int hidden_frames, int skipped, int drawn_hi
 	o.clState = cl_state;
 	o.clServerFrame = cl_serverframe;
 	o.clSilentMs = cl_silent_ms;
+	o.freezeMs = freeze_ms;
+	o.sinceThawMs = since_thaw_ms;
 	o.at = performance.now();
 });
 
@@ -283,10 +348,16 @@ Sys_WebWake(void *user)
 /* Called by the page's driver while the page is hidden: runs a pass if a
    network game is under way, else nothing (a hidden single-player game
    pauses). */
+static qboolean
+web_net_game(void)
+{
+	return NETV_Active() || web_no_gate();
+}
+
 EMSCRIPTEN_KEEPALIVE int
 Sys_WebHiddenPass(void)
 {
-	if (!web_doc_hidden() || !NETV_Active())
+	if (!web_doc_hidden() || !web_net_game())
 	{
 		return 0;
 	}
@@ -320,14 +391,62 @@ Sys_WebNetNote(const char *why)
 	Q_strlcpy(web_note, why, sizeof(web_note));
 }
 
+/* The client timed out (cl_network.c). If this page was frozen and
+   nothing new came after the thaw (what came was queued during the
+   freeze), it's this page that went silent: the host has dropped it. */
+void
+Sys_WebNetTimedOut(void)
+{
+	if ((web_freeze_ms >= WEB_FROZEN_MS) &&
+		(cls.netchan.last_received - web_thaw_at < 2000))
+	{
+		snprintf(web_note, sizeof(web_note),
+				"this page was frozen for %i s; the host has probably dropped this player",
+				(web_freeze_ms + 500) / 1000);
+	}
+	else
+	{
+		Q_strlcpy(web_note, "the host stopped answering (timed out)", sizeof(web_note));
+	}
+}
+
 void
 Sys_WebBeginFrame(void)
 {
 	char *cmd;
 
+	int now = Sys_Milliseconds();
+
 	web_frames++;
 	web_page_hidden = web_doc_hidden();
-	web_hidden = web_page_hidden && NETV_Active();
+	web_hidden = web_page_hidden && web_net_game();
+
+	/* a freeze during a game with another machine (for the page's
+	   words when that game ends) */
+	if ((cls.state < ca_connected) || !strcmp(cls.servername, "localhost"))
+	{
+		web_freeze_ms = 0;
+	}
+	else if (web_last_pass && (now - web_last_pass >= WEB_FROZEN_MS))
+	{
+		web_freeze_ms = now - web_last_pass;
+		web_thaw_at = now;
+	}
+
+	web_last_pass = now;
+
+	/* no sound in hidden passes; back when the page is shown (unless
+	   it was off already: s_muteonfocusloss) */
+	if (web_hidden && s_active)
+	{
+		web_muted = true;
+		S_Activate(false);
+	}
+	else if (!web_page_hidden && web_muted)
+	{
+		web_muted = false;
+		S_Activate(true);
+	}
 
 	while ((cmd = web_next_command()) != NULL)
 	{
@@ -444,7 +563,8 @@ Sys_WebEndFrame(void)
 
 	web_stats(web_frames, web_hidden_frames, web_skipped, web_drawn_hidden,
 			NETV_Active(), sv_frame, sv_clients, cls.state,
-			cl.frame.valid ? cl.frame.serverframe : -1, silent);
+			cl.frame.valid ? cl.frame.serverframe : -1, silent,
+			web_freeze_ms, web_freeze_ms ? Sys_Milliseconds() - web_thaw_at : -1);
 
 	/* how the client's game with another machine ended */
 	if ((cls.state == ca_disconnected) && (web_last_state >= ca_connected) && web_last_remote)

@@ -911,6 +911,7 @@ int Sys_WebHiddenPass(void);             /* the page's hidden-tab driver: 1 if a
 void Sys_WebWake(void *user);            /* vnet's wake callback */
 qboolean Sys_WebDraw(void);              /* false: a hidden pass, draw nothing */
 void Sys_WebNetNote(const char *why);    /* why the client's network game ends */
+void Sys_WebNetTimedOut(void);           /* ... by the client's timeout */
 int SV_WebFrameNum(int *clients);        /* sv_main.c: server frame, -1 if none */
 #endif
 

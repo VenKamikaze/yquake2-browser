@@ -34,7 +34,11 @@
 //              checks of hidden-host, hidden-both and real-hidden, the passes checks of every hidden page
 //   noticker   ticker=0 only (the wake stays): hidden-both's rate and passes checks (a room whose players are all
 //              hidden: each side waits for the other's datagrams, the server runs 1 frame a second)
-//   nogate     the single-player page of hidden-local is given a relay and a room (maxclients 4): "no hidden passes"
+//   nogate     hidden-local's single-player page gets nogate=1 (hidden passes without a network game): "no hidden
+//              passes" and "the game paused"
+// A measurement, not a failure proof:
+//   tickeronly wakeevery=0 only (the ticker stays): every check passes; what the wake adds shows in the numbers
+//              printed (passes a second, and the joiner's ping as the host's "status" gives it, visible and hidden)
 'use strict';
 const { chromium } = require('playwright');
 const { spawn, spawnSync, execFileSync } = require('child_process');
@@ -152,7 +156,10 @@ async function env() {
   if (!envState) {
     if (!fs.existsSync(path.join(L.BUILD, 'quake2.wasm'))) { throw new Error(L.BUILD + '/quake2.wasm not found: run scripts/build-wasm.sh'); }
     if (!fs.existsSync(L.PAK0)) { throw new Error(L.PAK0 + ' not found: run scripts/fetch-test-data.sh'); }
-    const server = await serve(L.BUILD, {}, 0);
+    // (and the copies of the page with a content security policy, cspPage)
+    const mounts = {};
+    for (let i = 0; i < 4; i++) { mounts[`/csp-${i}.html`] = path.join(tmpRoot, `csp-${i}.html`); }
+    const server = await serve(L.BUILD, mounts, 0);
     const port = server.address().port;
     envState = { server, browser: null, base: `http://127.0.0.1:${port}/index.html`, origin: `127.0.0.1:${port}` };
   }
@@ -180,6 +187,20 @@ function pageQuery(name, o) {
   return q.toString();
 }
 
+// The page as a site with this content security policy would serve it (a <meta> in a copy of index.html, served
+// next to it; Playwright's routing of the page broke its WebSocket connections).
+const cspPages = {};
+function cspPage(policy) {
+  if (!cspPages[policy]) {
+    const name = 'csp-' + Object.keys(cspPages).length + '.html';
+    const html = fs.readFileSync(path.join(L.BUILD, 'index.html'), 'utf8')
+      .replace(/<head>/i, `<head><meta http-equiv="Content-Security-Policy" content="${policy.replace(/"/g, '&quot;')}">`);
+    fs.writeFileSync(path.join(tmpRoot, name), html);
+    cspPages[policy] = name;
+  }
+  return envState.base.replace(/index\.html$/, cspPages[policy]);
+}
+
 // A page machine: m.out() (the game's output so far), m.cmd(text), m.stats(), m.hidden(), m.net(), m.state().
 async function startPage(name, o) {
   const e = await env();
@@ -198,7 +219,14 @@ async function startPage(name, o) {
   m.state = () => ev(() => window.q2State);
   m.waitOut = (re, ms) => waitFor(async () => { const t = await m.out(); const r = re.exec(t); return r || null; }, ms);
   m.close = async () => { try { await m.context.close(); } catch (err) { /* gone */ } };
-  await m.page.goto(e.base + '?' + pageQuery(name, o));
+  if (o.csp) {
+    // the violations of the page's content security policy, counted
+    await m.page.addInitScript(() => {
+      window.__csp = [];
+      document.addEventListener('securitypolicyviolation', (ev) => window.__csp.push(ev.effectiveDirective + ' ' + ev.blockedURI));
+    });
+  }
+  await m.page.goto((o.csp ? cspPage(o.csp) : e.base) + '?' + pageQuery(name, o));
   await L.waitState(m.page, ['ready', 'error'], 120000);
   await m.page.click('#start');
   await L.waitState(m.page, ['running', 'error', 'ended'], 30000);
@@ -317,7 +345,18 @@ const HOST_ARGS = ['+set', 'maxclients', '4', '+set', 'deathmatch', '1', '+set',
 
 async function roomCode(m, ms) {
   const r = await m.waitOut(/^Room code: ([A-Z2-9]{6})$/m, ms || 30000);
+  if (!r) { console.log(`  ${m.name} has no room; its output ends:\n` + (await m.out()).slice(-1200)); }
   return r ? r[1] : '';
+}
+// A host page's room code, once the host's own player is in the game too. A player who connects while the host's
+// own client is still loading (the configstrings) can make the server's reliable buffer for the host overflow (a
+// configstring for the newcomer on top of the long first chunk, 1384 bytes): the server drops the host's client, which
+// reconnects by itself and misses what was said meanwhile ("native entered the game"). Quake II does the same
+// natively; the tests wait, as a host does before giving out the code.
+async function hostRoom(m) {
+  const code = await roomCode(m);
+  if (code && !(await waitActive(m, 30000))) { console.log(`  ${m.name}: its own player is not in the game`); }
+  return code;
 }
 // A page or native client is in the game: its own state (a page), or the host's "NAME entered the game".
 async function waitActive(m, ms) {
@@ -342,6 +381,20 @@ async function playersSeen(m) {
   await m.cmd('players');
   const r = await waitFor(async () => { const t = (await m.out()).slice(before); return /^\d+ players$/m.test(t) ? t : null; }, 10000);
   return r || '';
+}
+
+// The ping of the player called name as the server of machine m gives it ("status"): the mean of n readings 1 s apart.
+async function pingOf(m, name, n) {
+  const v = [];
+  for (let i = 0; i < (n || 3); i++) {
+    const before = (await m.out()).length;
+    await m.cmd('status');
+    const re = new RegExp(`^\\s*\\d+\\s+-?\\d+\\s+(\\d+)\\s+${name}\\s`, 'm');
+    const r = await waitFor(async () => re.exec((await m.out()).slice(before)), 5000);
+    if (r) { v.push(+r[1]); }
+    await sleep(1000);
+  }
+  return v.length ? v.reduce((a, b) => a + b, 0) / v.length : NaN;
 }
 
 // A game of PLAY seconds measured: every page's rates in the window, and the joiners stayed in.
@@ -373,7 +426,7 @@ async function pair(sc) {
   let host = null, joiner = null;
   try {
     host = await startPage('host', { relay, transport: sc.transport, args: HOST_ARGS });
-    const code = await roomCode(host);
+    const code = await hostRoom(host);
     check(!!code, `the host page printed its room code (${code || 'none'})`);
     if (!code) { return; }
     const hostOut = await host.out();
@@ -412,7 +465,7 @@ async function nativeJoiners(sc) {
   let host = null, client = null;
   try {
     host = await startPage('host', { relay, transport: sc.transport, args: HOST_ARGS });
-    const code = await roomCode(host);
+    const code = await hostRoom(host);
     check(!!code, `the host page printed its room code (${code || 'none'})`);
     if (!code) { return; }
     const p = runProbe(['--relay', relay.udp, '--timeout', '20', '--connect', '--long', '1300', '--rcon', 'cvarlist', '--check-cvarlist', 'room:' + code], 40000);
@@ -427,7 +480,9 @@ async function nativeJoiners(sc) {
     if (fs.existsSync(QUAKE2) && spawnSync('which', ['xvfb-run']).status === 0) {
       client = startNativeClient('native', relay, ['+connect', 'room:' + code]);
       check(!!(await client.waitOut(new RegExp(`^Joined room ${code} as 10\\.0\\.0\\.\\d+\\.$`, 'm'), 30000)), 'the native client joined the room');
-      check(!!(await host.waitOut(/^native entered the game$/m, 40000)), 'the host says "native entered the game"');
+      const entered = await host.waitOut(/^native entered the game$/m, 40000);
+      check(!!entered, 'the host says "native entered the game"');
+      if (!entered) { console.log('  native client:\n' + client.text.slice(-1500) + '\n  host:\n' + (await host.out()).slice(process.env.NETPLAY_DEBUG ? -8000 : -1500)); }
       await sleep(5000);
       check(client.child.exitCode === null && !/timed out|Lost room|Can't join/.test(client.text), 'the native client is still in the game 5 s later');
       const pl = await playersSeen(host);
@@ -477,15 +532,18 @@ async function hiddenGame(sc) {
   const e = await env();
   const relay = await startRelay(e.origin);
   let host = null, joiner = null;
-  const sab = (m) => (sc.hide === 'both' || sc.hide === m) ? (SABOTAGE === 'nowake' ? { wakeevery: '0', ticker: '0' } : SABOTAGE === 'noticker' ? { ticker: '0' } : {}) : {};
+  const SAB = { nowake: { wakeevery: '0', ticker: '0' }, noticker: { ticker: '0' }, tickeronly: { wakeevery: '0' } };
+  const sab = (m) => Object.assign({}, sc.query || {}, (sc.hide === 'both' || sc.hide === m) ? (SAB[SABOTAGE] || {}) : {});
+  const csp = (m) => (sc.hide === 'both' || sc.hide === m) ? sc.csp : undefined;
   try {
-    host = await startPage('host', { relay, transport: sc.transport, args: HOST_ARGS, query: sab('host') });
-    const code = await roomCode(host);
+    host = await startPage('host', { relay, transport: sc.transport, args: HOST_ARGS, query: sab('host'), csp: csp('host') });
+    const code = await hostRoom(host);
     check(!!code, `the host page printed its room code (${code || 'none'})`);
     if (!code) { return; }
-    joiner = await startPage('joiner', { relay, transport: sc.transport, args: ['+connect', 'room:' + code], query: sab('joiner') });
+    joiner = await startPage('joiner', { relay, transport: sc.transport, args: ['+connect', 'room:' + code], query: sab('joiner'), csp: csp('joiner') });
     check(!!(await waitActive(joiner)), 'the joiner page is in the game');
     await sleep(2000);
+    const pingShown = await pingOf(host, 'joiner');
     const hidden = sc.hide === 'both' ? [host, joiner] : sc.hide === 'host' ? [host] : [joiner];
     for (const m of hidden) { await hide(m); }
     const before = await Promise.all(hidden.map((m) => m.stats()));
@@ -499,6 +557,8 @@ async function hiddenGame(sc) {
     check(jr.rows.length > 10 && jr.rows.every((r) => r.st.clState === CA_ACTIVE), `the joiner stayed in the game for ${PLAY} s`);
     const after = await Promise.all(hidden.map((m) => m.stats()));
     const ha = await Promise.all(hidden.map((m) => m.hidden()));
+    const pingHidden = await pingOf(host, 'joiner');
+    console.log(`  the joiner's ping as the host gives it ("status"): ${fmt(pingShown)} ms with both shown, ${fmt(pingHidden)} ms hidden`);
     hidden.forEach((m, i) => {
       const d = diff(before[i], after[i]), h = diff(hb[i], ha[i]);
       console.log(`  ${m.name} while hidden: ${d.frames} passes (${h.byWake} by a wake, ${h.byTick} by the ticker, ${h.byTimer} by the timer; ${h.wakes} wakes), ` +
@@ -510,6 +570,20 @@ async function hiddenGame(sc) {
       check(d.hiddenFrames / secs >= NOMINAL && ha[i].maxGapMs < 500, `${m.name}: ${fmt(d.hiddenFrames / secs)} passes/s while hidden (>= ${NOMINAL}), longest gap ${Math.round(ha[i].maxGapMs)} ms (< 500)`);
       check(d.drawnHidden === 0 && d.skippedDraws > 0, `${m.name}: 0 frames drawn while hidden (${d.skippedDraws} left out)`);
     });
+    // a site's content security policy: each ticker source tried at most once, the game held its rate all the same
+    if (sc.csp) {
+      for (let i = 0; i < hidden.length; i++) {
+        const m = hidden[i], h = ha[i];
+        const v = (await m.page.evaluate(() => window.__csp).catch(() => null)) || [];
+        console.log(`  ${m.name} (${sc.csp}): ticker ${h.ticker}, ${h.tickerTries} tries, failures [${h.tickerFailures.join('; ')}], ${v.length} policy violations`);
+        if (sc.cspWorks) {
+          check(/^worker \(file\)$/.test(h.ticker) && h.tickerTries === 1 && v.length === 0, `${m.name}: the ticker is web/ticker.js, allowed by the policy (no violation)`);
+        } else {
+          check(h.tickerTries <= 2 && h.tickerFailures.length === h.tickerTries && v.length <= 2,
+            `${m.name}: each ticker source refused once and never tried again (${h.tickerTries} tries, ${v.length} violations, in ${PLAY + 3} s hidden)`);
+        }
+      }
+    }
     // a map change while hidden (nothing may wait for a drawn frame): the joiner is back in the game
     if (sc.mapChange) {
       const s0 = await joiner.stats();
@@ -543,8 +617,7 @@ async function hiddenLocal() {
   const relay = await startRelay(e.origin);
   let m = null;
   try {
-    const args = SABOTAGE === 'nogate' ? HOST_ARGS : ['+map', 'demo1'];
-    m = await startPage('solo', { relay, transport: 'ws', args });
+    m = await startPage('solo', { relay, transport: 'ws', args: ['+map', 'demo1'], query: SABOTAGE === 'nogate' ? { nogate: '1' } : {} });
     check(!!(await waitActive(m)), 'the single-player game runs');
     await sleep(2000);
     await hide(m);
@@ -576,7 +649,7 @@ async function frozenGame(sc) {
     // timeout: the server drops a silent player after 12 s (default 125); cl_timeout: a client gives up after 20 s
     // (15 s for frozen-host; default 120)
     host = await startPage('host', { relay, transport: sc.transport, args: ['+set', 'timeout', '12'].concat(HOST_ARGS) });
-    const code = await roomCode(host);
+    const code = await hostRoom(host);
     check(!!code, `the host page printed its room code (${code || 'none'})`);
     if (!code) { return; }
     joiner = await startPage('joiner', { relay, transport: sc.transport, args: ['+set', 'cl_timeout', sc.kind === 'host' ? '15' : '20', '+connect', 'room:' + code] });
@@ -593,10 +666,10 @@ async function frozenGame(sc) {
     } else if (sc.kind === 'long') {
       await freeze(joiner, 16000);
       check(!!(await host.waitOut(/^joiner timed out$/m, 5000)), 'the host dropped the joiner frozen for 16 s ("joiner timed out", timeout 12)');
-      const n1 = await waitFor(async () => { const n = await joiner.net(); return n && /The host stopped answering \d+ s ago/.test(n.text) ? n.text : null; }, 3000);
+      const n1 = await waitFor(async () => { const n = await joiner.net(); return n && /This page was frozen for 1[5-7] s: the host may have dropped this player/.test(n.text) ? n.text : null; }, 3000);
       check(!!n1, `the thawed joiner's page says so at once: "${n1}"`);
       // (what the host sent until it dropped the page arrives at the thaw: the client's own timeout counts from there)
-      const n2 = await waitFor(async () => { const n = await joiner.net(); return n && /The network game ended: the host stopped answering/.test(n.text) ? n.text : null; }, 30000);
+      const n2 = await waitFor(async () => { const n = await joiner.net(); return n && /The network game ended: this page was frozen for 1[5-7] s; the host has probably dropped this player/.test(n.text) ? n.text : null; }, 30000);
       check(!!n2, `... and then that the game ended (cl_timeout 20): "${n2}"`);
       const s = await joiner.stats();
       check(s && s.clState !== CA_ACTIVE, 'the joiner is out of the game');
@@ -678,7 +751,7 @@ async function realHidden(sc) {
       close: async () => {},
     };
     host.waitOut = (re, ms) => waitFor(async () => re.exec(await host.out()), ms);
-    const code = await roomCode(host);
+    const code = await hostRoom(host);
     check(!!code, `the host page printed its room code (${code || 'none'})`);
     if (!code) { console.log(`  state ${await ev('window.q2State')}: ` + (await host.out()).slice(-800)); return; }
     joiner = await startPage('joiner', { relay, transport: sc.transport, args: ['+connect', 'room:' + code] });
@@ -750,6 +823,8 @@ const SCENARIOS = {
   'hidden-host': { desc: 'the host page hidden (imitated) for PLAY s: its server keeps 90% of 10 frames/s, draws nothing', run: hiddenGame, hide: 'host', transport: 'ws' },
   'hidden-joiner': { desc: 'the joiner page hidden: it keeps receiving snapshots, draws nothing, comes back after a map change', run: hiddenGame, hide: 'joiner', transport: 'wt', mapChange: true },
   'hidden-both': { desc: 'host and joiner hidden (a room whose players all look elsewhere): the ticker keeps the server going', run: hiddenGame, hide: 'both', transport: 'ws' },
+  'csp-self': { desc: 'host and joiner hidden on pages with the policy worker-src \'self\': the ticker is web/ticker.js', run: hiddenGame, hide: 'both', transport: 'ws', csp: "worker-src 'self'", cspWorks: true },
+  'csp-none': { desc: 'the host hidden on a page with worker-src \'none\': no ticker, each source tried once; the joiner\'s datagrams keep it going', run: hiddenGame, hide: 'host', transport: 'ws', csp: "worker-src 'none'" },
   'hidden-local': { desc: 'a hidden single-player page still pauses (no hidden passes)', run: hiddenLocal },
   'frozen-short': { desc: 'a joiner page frozen for 3 s recovers', run: frozenGame, kind: 'short', transport: 'ws' },
   'frozen-long': { desc: 'a joiner frozen past the host\'s timeout is dropped, and its page says so', run: frozenGame, kind: 'long', transport: 'ws' },

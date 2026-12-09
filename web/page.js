@@ -26,7 +26,8 @@
 //   impair=SPEC      VNET_IMPAIR for the game's relay connections (lat=60,jit=20,loss=2,seed=3)
 //   wakeevery=N      let only every Nth wake from the network run a hidden pass (0: none; a failure proof of the
 //                    hidden-tab tests, src/backends/emscripten/web.c)
-//   ticker=0         no ticker worker for hidden passes (the same)
+//   ticker=0         no ticker worker for hidden passes (the same); ticker=blob: only the blob: one, not ticker.js
+//   nogate=1         hidden passes without a network game too (a failure proof: a hidden single-player game runs)
 //   window.q2State   loading, ready, running, ended, error
 //   window.q2Out, q2Err  the game's output lines; window.q2Exit {code, message}; window.q2Starts
 //   window.q2Net     the network game as the game last reported it (Module.q2NetStatus) and the line shown
@@ -125,7 +126,12 @@
   function describe(e) { return (e && (e.message || e.name)) ? (e.message || e.name) : String(e); }
 
   // The end: a message and a reload button, never a frozen picture.
+  // The game's hidden-tab driver (src/backends/emscripten/web.c) must not call into a runtime that has ended.
+  function stopHidden() {
+    if (Module && Module.q2Hidden) { Module.q2Hidden.stop(); }
+  }
   function finish(message, isError, replace) {
+    stopHidden();
     if (ended && !replace) { return; }
     ended = true;
     running = false;
@@ -166,6 +172,7 @@
     onRuntimeInitialized: function () { prepare().catch(function (e) { finish('Could not start: ' + describe(e), true); }); },
     // exit() was called: Sys_Quit (status 0) or Sys_Error (Module.q2ExitMessage says why), src/backends/unix/system.c.
     onExit: function (code) {
+      stopHidden();
       var why = Module.q2ExitMessage || '';
       window.q2Exit = { code: code, message: why };
       exitedAt = performance.now();
@@ -176,6 +183,7 @@
                      function () { finish(msg + '\n(Saving to the browser failed.)', code !== 0); });
     },
     onAbort: function (what) {
+      stopHidden();
       finish('The game crashed: ' + describe(what) + '\nReload the page to try again.', true);
     }
   };
@@ -206,6 +214,9 @@
   // Failure proofs of the hidden-tab tests (src/backends/emscripten/web.c): fewer or no wakes, no ticker worker.
   if (TEST && params.get('wakeevery') !== null) { Module.q2WakeEvery = +params.get('wakeevery') | 0; }
   if (TEST && params.get('ticker') === '0') { Module.q2NoTicker = 1; }
+  if (TEST && params.get('nogate') === '1') { Module.q2NoGate = 1; }
+  // The ticker worker's file (web/ticker.js, next to this page), else web.c makes it from a blob: URL.
+  Module.q2TickerUrl = TEST && params.get('ticker') === 'blob' ? '' : 'ticker.js';
 
   // ---- The network game, as the game reports it -------------------------------------------------------
   // Module.q2NetStatus(st) after a change (src/backends/emscripten/web.c): st.host and st.join are the rooms ({state:
@@ -235,7 +246,12 @@
       lines.push('Room ' + j.wanted + ': ' + j.error + '.');
     }
     if (playing && st.server !== 'localhost' && stats.clSilentMs > SILENT_MS) {
-      lines.push('The host stopped answering ' + Math.floor(stats.clSilentMs / 1000) + ' s ago.');
+      // Silent since (shortly after) this page thawed from a freeze: the page went silent, not the host.
+      if (stats.freezeMs >= SILENT_MS && stats.sinceThawMs >= 0 && stats.sinceThawMs - stats.clSilentMs < 2000) {
+        lines.push('This page was frozen for ' + Math.round(stats.freezeMs / 1000) + ' s: the host may have dropped this player.');
+      } else {
+        lines.push('The host stopped answering ' + Math.floor(stats.clSilentMs / 1000) + ' s ago.');
+      }
     }
     return lines.join(' ');
   }
@@ -244,7 +260,7 @@
     window.q2Net.text = text;
     if (netEl.textContent !== text) { netEl.textContent = text; }
     netEl.hidden = !text;
-    netEl.className = /ended|stopped answering|No room|Room [A-Z0-9]{6}:/.test(text) ? 'trouble' : '';
+    netEl.className = /ended|stopped answering|was frozen|No room|Room [A-Z0-9]{6}:/.test(text) ? 'trouble' : '';
   }
   Module.q2NetStatus = function (st) { window.q2Net.status = st; showNet(); };
   Module.q2NetRoom = function (code) { window.q2Net.room = code; };
