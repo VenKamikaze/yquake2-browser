@@ -149,6 +149,14 @@ typedef struct client_s
 
 	netchan_t netchan;
 
+	/* Reliable data that did not fit in netchan.message yet, queued
+	   behind what is there (see SV_ClientReliableWrite): records of a
+	   2-byte length and one whole message, allocated on demand,
+	   freed when empty and when the client is dropped */
+	byte *backlog;
+	int backlog_len;                    /* bytes in use */
+	int backlog_size;                   /* bytes allocated */
+
 	/* per-frame caches for SV_Multicast fanout */
 	vec3_t cached_origin;
 	int cached_leafnum;
@@ -250,6 +258,8 @@ void SV_Multicast(const vec3_t origin, multicast_t to);
 void SV_StartSound(const vec3_t origin, const edict_t *entity, int channel,
 		int soundindex, float volume, float attenuation,
 		float timeofs);
+void SV_ClientReliableWrite(client_t *cl, const sizebuf_t *msg);
+void SV_ClientBacklogFree(client_t *cl);
 void SV_ClientPrintf(client_t *cl, int level, const char *fmt, ...);
 void SV_BroadcastPrintf(int level, const char *fmt, ...);
 void SV_BroadcastCommand(const char *fmt, ...);

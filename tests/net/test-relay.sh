@@ -46,6 +46,18 @@
 #              same room address and qport (a page leaving and joining
 #              again): the server gives it its old place (the zombie slot)
 #              and answers its new netchan at once
+#   loading    (plain UDP: the server's own behaviour) a player still
+#              loading must not be dropped for what others' joins send it:
+#              q2probe A loads the level (--load) and stalls (--stall) as a
+#              slow link does: B joins while A has not acknowledged the
+#              server's first reply, then A asks for the configstrings
+#              without having read the packet B's join sent it (the server
+#              writes the nearly full first chunk behind it), and C, D and E
+#              join with long names and skins (their configstrings go to A
+#              too). Stock Quake II overflowed A's reliable buffer and
+#              dropped it ("overflowed"); the server queues what does not
+#              fit (its reliable backlog), so A gets everything in order and
+#              enters the game
 #   client     the native client (release/quake2, SDL 2 or 3, under xvfb-run)
 #              joins the room with "connect room:CODE" and enters the game;
 #              then a second client is refused by a code that is no room and
@@ -70,7 +82,7 @@ while [ $# -gt 0 ]; do
 		*) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
 	esac
 done
-cases="no-relay room impaired lost-connect vanished downloads rejoin client"
+cases="no-relay room impaired lost-connect vanished downloads rejoin loading client"
 if [ "$list" = 1 ]; then echo $cases | tr ' ' '\n'; exit 0; fi
 want() { [ -z "$only" ] || [[ "$1" =~ $only ]]; }
 has() { grep -qaE -- "$2" "$1" 2>/dev/null; }	# has FILE REGEX
@@ -299,6 +311,51 @@ rejoin_case() {
 	t_stop_pid "$relay_pid"
 }
 
+loading_case() {
+	t_note "loading: players joining while another is still loading do not get it dropped"
+	local sd a ao j pids=() t0 long
+	t_q2ded loading-srv +set maxclients 8 +set deathmatch 1 +set rcon_password x +map demo1
+	sd="$srv_dir"
+	# wait for the server to answer (a probe asks every second)
+	t_probe loading-up --timeout 20 udp:127.0.0.1:27910
+	t0=$SECONDS
+	t_probe_bg loading-a --timeout 40 --connect --name LoaderA --load --stall udp:127.0.0.1:27910
+	a=$probe_pid ao="$probe_out"
+	if ! t_wait_for "$ao" '^probe: load: stalled$' 15; then
+		t_bad "loading: A got the server's first reply and stalled"; cat "$ao"
+		t_stop_pid "$a"; stop_server loading; return
+	fi
+	# B joins: its configstring goes to A in a reliable packet A won't read
+	t_probe_bg loading-b --timeout 15 --connect --name JoinerBravoLong --skin "female/athena-with-a-long-skin-name-x" --hold 30000 udp:127.0.0.1:27910
+	pids+=("$probe_pid")
+	t_wait_for "$probe_out" '^probe: client_connect$' 10
+	sleep 1
+	# A asks for the configstrings, acknowledging only the first reply
+	kill -USR1 "$a"
+	t_wait_for "$ao" '^probe: load: asked, stalled$' 10
+	sleep 1
+	# C, D and E join meanwhile (long names and skins)
+	for j in Charlie Delta Echo; do
+		long="Joiner${j}Long"
+		t_probe_bg "loading-$j" --timeout 15 --connect --name "${long:0:15}" --skin "male/a-long-skin-name-for-$j-0123456789" --hold 30000 udp:127.0.0.1:27910
+		pids+=("$probe_pid")
+		t_wait_for "$probe_out" '^probe: client_connect$' 10
+	done
+	sleep 1
+	kill -USR1 "$a"
+	t_wait_pid "$a" 40
+	t_check "loading: A entered the game (status $t_status, $((SECONDS - t0)) s)" \
+		bash -c '[ "$1" = 0 ] && grep -qa "^probe: load: in the game" "$2"' _ "$t_status" "$ao"
+	t_check "loading: the server says A entered the game" has "$sd/out.txt" '^LoaderA entered the game'
+	t_check "loading: the server dropped nobody for an overflow" \
+		bash -c '! grep -qaiE "overflow" "$1"' _ "$sd/out.txt"
+	t_check "loading: the four joiners connected" \
+		test "$(grep -acE '^Joiner[A-Za-z]* connected' "$sd/out.txt")" = 4
+	grep -aE '^probe: load:' "$ao" | sed 's/^/       /'
+	for j in "${pids[@]}"; do t_stop_pid "$j"; done
+	stop_server loading
+}
+
 client_case() {
 	t_note "client: the native client joins the room with connect room:CODE"
 	local q2="$root/release/quake2"
@@ -367,5 +424,6 @@ want lost-connect && lost_connect_case
 want vanished && vanished_case
 want downloads && downloads_case
 want rejoin && rejoin_case
+want loading && loading_case
 want client && client_case
 t_result

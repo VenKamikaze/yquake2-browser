@@ -42,6 +42,25 @@
  *                            challenge, connect and --download again from
  *                            the same address and qport with a new netchan
  *                            ("probe: client_connect again")
+ *   --name NAME, --skin SKIN the player's name and skin (q2probe, male/grunt)
+ *   --load                   (with --connect) load the level as a client
+ *                            does: "new", then each command the server
+ *                            stuffs ("cmd configstrings ...", "cmd
+ *                            baselines ...", "precache N" answered with
+ *                            "begin N"), acknowledging its reliable
+ *                            messages as a netchan does, until the first
+ *                            svc_frame: prints "probe: load: in the game
+ *                            (N configstrings, M baselines)", or "probe:
+ *                            load: FAIL ..." on svc_disconnect,
+ *                            svc_reconnect or no frame in --timeout s
+ *   --stall                  (with --load) a client slow to answer: on the
+ *                            first "cmd configstrings" acknowledge it, print
+ *                            "probe: load: stalled", then read nothing and
+ *                            send nothing until SIGUSR1; then ask for the
+ *                            configstrings without reading what came in
+ *                            meanwhile (so without acknowledging it), print
+ *                            "probe: load: asked, stalled", and wait for
+ *                            another SIGUSR1 before going on
  *   --hold MS                at the end stay MS ms (in the room, connected)
  *   --join-only              only join the room (and stay --hold ms)
  *   --fake-host "TEXT"       instead of all that: host a room (its code on
@@ -55,6 +74,7 @@
  */
 
 #include <errno.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -534,6 +554,356 @@ Probe_Download(const char *download, int qport, int *seq)
 	return 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* --load: a loading client on a minimal netchan (as netchan.c's
+   Netchan_Transmit and Netchan_Process do it on the client's side) */
+
+static int nc_out_seq = 1;          /* next outgoing sequence */
+static int nc_in_seq;               /* last incoming sequence */
+static int nc_in_rel;               /* incoming reliable sequence bit */
+static volatile sig_atomic_t stall_signals;
+
+static void
+Probe_OnUsr1(int sig)
+{
+	(void)sig;
+	stall_signals++;
+}
+
+/* one netchan packet with the stringcmd cmd (none if NULL) */
+static void
+Probe_NetchanSend(int qport, const char *cmd)
+{
+	byte pkt[MAX_MSGLEN];
+	unsigned w1 = (unsigned)nc_out_seq++ & ~(1U << 31);
+	unsigned w2 = ((unsigned)nc_in_seq & ~(1U << 31)) | ((unsigned)nc_in_rel << 31);
+	int len = 0, i;
+
+	for (i = 0; i < 4; i++)
+	{
+		pkt[len + i] = (w1 >> (8 * i)) & 0xff;
+		pkt[len + 4 + i] = (w2 >> (8 * i)) & 0xff;
+	}
+
+	len = 8;
+	pkt[len++] = qport & 0xff;
+	pkt[len++] = (qport >> 8) & 0xff;
+
+	if (cmd)
+	{
+		pkt[len++] = clc_stringcmd;
+		len += snprintf((char *)pkt + len, sizeof(pkt) - len, "%s", cmd) + 1;
+	}
+	else
+	{
+		pkt[len++] = clc_nop;
+	}
+
+	Probe_Send(pkt, len);
+}
+
+typedef struct
+{
+	const byte *data;
+	int len, pos;
+	qboolean bad;
+} probe_msg_t;
+
+static int
+PM_Byte(probe_msg_t *m)
+{
+	if (m->pos + 1 > m->len)
+	{
+		m->bad = true;
+		return 0;
+	}
+
+	return m->data[m->pos++];
+}
+
+static int
+PM_Short(probe_msg_t *m)
+{
+	int lo = PM_Byte(m);
+
+	return (short)(lo | (PM_Byte(m) << 8));
+}
+
+static int
+PM_Long(probe_msg_t *m)
+{
+	int lo = PM_Short(m) & 0xffff;
+
+	return lo | (PM_Short(m) << 16);
+}
+
+static const char *
+PM_String(probe_msg_t *m)
+{
+	static char s[2048];
+	int n = 0, c;
+
+	while ((c = PM_Byte(m)) != 0 && !m->bad)
+	{
+		if (n < (int)sizeof(s) - 1)
+		{
+			s[n++] = (char)c;
+		}
+	}
+
+	s[n] = 0;
+	return s;
+}
+
+/* skips an svc_spawnbaseline's entity (MSG_WriteDeltaEntity's fields) */
+static void
+PM_SkipEntity(probe_msg_t *m)
+{
+	unsigned bits = PM_Byte(m);
+
+	if (bits & U_MOREBITS1)
+	{
+		bits |= PM_Byte(m) << 8;
+	}
+
+	if (bits & U_MOREBITS2)
+	{
+		bits |= PM_Byte(m) << 16;
+	}
+
+	if (bits & U_MOREBITS3)
+	{
+		bits |= (unsigned)PM_Byte(m) << 24;
+	}
+
+	m->pos += (bits & U_NUMBER16) ? 2 : 1;
+	m->pos += !!(bits & U_MODEL) + !!(bits & U_MODEL2) + !!(bits & U_MODEL3) + !!(bits & U_MODEL4);
+	m->pos += (bits & U_FRAME8) ? 1 : 0;
+	m->pos += (bits & U_FRAME16) ? 2 : 0;
+	m->pos += ((bits & U_SKIN8) && (bits & U_SKIN16)) ? 4 : (bits & U_SKIN8) ? 1 : (bits & U_SKIN16) ? 2 : 0;
+	m->pos += ((bits & U_EFFECTS8) && (bits & U_EFFECTS16)) ? 4 : (bits & U_EFFECTS8) ? 1 : (bits & U_EFFECTS16) ? 2 : 0;
+	m->pos += ((bits & U_RENDERFX8) && (bits & U_RENDERFX16)) ? 4 : (bits & U_RENDERFX8) ? 1 : (bits & U_RENDERFX16) ? 2 : 0;
+	m->pos += 2 * (!!(bits & U_ORIGIN1) + !!(bits & U_ORIGIN2) + !!(bits & U_ORIGIN3));
+	m->pos += !!(bits & U_ANGLE1) + !!(bits & U_ANGLE2) + !!(bits & U_ANGLE3);
+	m->pos += (bits & U_OLDORIGIN) ? 6 : 0;
+	m->pos += !!(bits & U_SOUND) + !!(bits & U_EVENT);
+	m->pos += (bits & U_SOLID) ? 2 : 0;
+
+	if (m->pos > m->len)
+	{
+		m->bad = true;
+	}
+}
+
+/* --stall: reads and sends nothing until the nth SIGUSR1 (false if none
+   comes in --timeout s) */
+static qboolean
+Probe_StallWait(int nth)
+{
+	int start = Sys_Milliseconds();
+
+	while (stall_signals < nth)
+	{
+		if (Sys_Milliseconds() - start > timeout_ms)
+		{
+			printf("probe: load: FAIL no SIGUSR1 to end the stall in %d s\n", timeout_ms / 1000);
+			return false;
+		}
+
+		Probe_Sleep(1);
+	}
+
+	return true;
+}
+
+/* --load (see the top): 0 in the game, 1 dropped, 4 no frame in time */
+static int
+Probe_Load(int qport, qboolean stall)
+{
+	byte buf[4096];
+	char cmds[8][256];
+	int ncmds = 0, n, i, configstrings = 0, baselines = 0, stalls = 0;
+	int start = Sys_Milliseconds(), last_sent;
+	qboolean in_game = false;
+
+	signal(SIGUSR1, Probe_OnUsr1);
+	Probe_NetchanSend(qport, "new");
+	last_sent = Sys_Milliseconds();
+
+	while (!in_game)
+	{
+		qboolean got = false;
+
+		while (!in_game && ((n = Probe_Receive(buf, sizeof(buf))) > 0))
+		{
+			probe_msg_t m = {buf, n, 0, false};
+			unsigned seq;
+
+			if ((n < 8) || (*(int *)buf == -1))
+			{
+				continue;
+			}
+
+			/* Netchan_Process: a stale or repeated packet is dropped */
+			seq = (unsigned)PM_Long(&m);
+			(void)PM_Long(&m);
+
+			if ((int)(seq & ~(1U << 31)) <= nc_in_seq)
+			{
+				continue;
+			}
+
+			nc_in_seq = seq & ~(1U << 31);
+
+			if (seq >> 31)
+			{
+				nc_in_rel ^= 1;
+			}
+
+			got = true;
+
+			while (!in_game && (m.pos < m.len) && !m.bad)
+			{
+				int c = PM_Byte(&m);
+				const char *s;
+
+				switch (c)
+				{
+					case svc_nop:
+						break;
+					case svc_disconnect:
+						printf("probe: load: FAIL the server dropped us (svc_disconnect)\n");
+						return 1;
+					case svc_reconnect:
+						printf("probe: load: FAIL the server sent svc_reconnect\n");
+						return 1;
+					case svc_print:
+						(void)PM_Byte(&m);
+						printf("probe: load: print: %s", PM_String(&m));
+						break;
+					case svc_centerprint:
+						(void)PM_String(&m);
+						break;
+					case svc_stufftext:
+						s = PM_String(&m);
+
+						if (!strncmp(s, "cmd ", 4) && (ncmds < 8))
+						{
+							snprintf(cmds[ncmds], sizeof(cmds[0]), "%s", s + 4);
+							cmds[ncmds][strcspn(cmds[ncmds], "\n")] = 0;
+							ncmds++;
+						}
+						else if (!strncmp(s, "precache ", 9) && (ncmds < 8))
+						{
+							snprintf(cmds[ncmds], sizeof(cmds[0]), "begin %d", atoi(s + 9));
+							ncmds++;
+						}
+
+						break;
+					case svc_serverdata:
+						(void)PM_Long(&m);
+						(void)PM_Long(&m);
+						(void)PM_Byte(&m);
+						(void)PM_String(&m);
+						(void)PM_Short(&m);
+						printf("probe: load: serverdata, level \"%s\"\n", PM_String(&m));
+						break;
+					case svc_configstring:
+						(void)PM_Short(&m);
+						(void)PM_String(&m);
+						configstrings++;
+						break;
+					case svc_spawnbaseline:
+						PM_SkipEntity(&m);
+						baselines++;
+						break;
+					case svc_download:
+						i = PM_Short(&m);
+						(void)PM_Byte(&m);
+						m.pos += (i > 0) ? i : 0;
+						break;
+					case svc_frame:
+						in_game = true;
+						break;
+					default:
+						/* nothing else comes before the first frame
+						   (sounds, temp entities: only to players in the game) */
+						printf("probe: load: FAIL unexpected server message %d\n", c);
+						return 1;
+				}
+			}
+
+			if (m.bad)
+			{
+				printf("probe: load: FAIL a server message ends early\n");
+				return 1;
+			}
+		}
+
+		if (in_game)
+		{
+			break;
+		}
+
+		/* --stall: the first configstrings request waits (see the top) */
+		if (stall && !stalls && (ncmds > 0) && !strncmp(cmds[0], "configstrings ", 14))
+		{
+			Probe_NetchanSend(qport, NULL);
+			printf("probe: load: stalled\n");
+
+			stalls = 1;
+
+			if (!Probe_StallWait(1))
+			{
+				return 4;
+			}
+
+			Probe_NetchanSend(qport, cmds[0]);
+			memmove(cmds, cmds + 1, sizeof(cmds[0]) * (--ncmds));
+			printf("probe: load: asked, stalled\n");
+			if (!Probe_StallWait(2))
+			{
+				return 4;
+			}
+
+			printf("probe: load: going on\n");
+			last_sent = Sys_Milliseconds();
+			continue;
+		}
+
+		/* the stuffed commands, then (as a client sends a packet each
+		   frame) an acknowledgement of what came */
+		for (i = 0; i < ncmds; i++)
+		{
+			Probe_NetchanSend(qport, cmds[i]);
+		}
+
+		if (!ncmds && (got || (Sys_Milliseconds() - last_sent >= 100)))
+		{
+			Probe_NetchanSend(qport, NULL);
+		}
+
+		if (ncmds || got)
+		{
+			last_sent = Sys_Milliseconds();
+		}
+
+		ncmds = 0;
+
+		if (Sys_Milliseconds() - start > timeout_ms)
+		{
+			printf("probe: load: FAIL not in the game in %d s (%d configstrings, %d baselines)\n",
+					timeout_ms / 1000, configstrings, baselines);
+			return 4;
+		}
+
+		Probe_Sleep(1);
+	}
+
+	printf("probe: load: in the game (%d configstrings, %d baselines)\n", configstrings, baselines);
+	return 0;
+}
+
 /* "disconnect" over the netchan, with sequence seq */
 static void
 Probe_Disconnect(int qport, int seq)
@@ -570,7 +940,8 @@ main(int argc, char **argv)
 	const char *download = NULL;
 	int seq = 1, qport_arg = -1;
 	qboolean do_connect = false, check_cvarlist = false, strict = false;
-	qboolean join_only = false, rejoin = false;
+	qboolean join_only = false, rejoin = false, load = false, stall = false;
+	const char *name = "q2probe", *skin = "male/grunt";
 	int long_len = 0, hold_ms = 0;
 	int i, n, challenge, qport;
 	char reply[4096];
@@ -620,6 +991,22 @@ main(int argc, char **argv)
 		{
 			download = argv[++i];
 		}
+		else if (!strcmp(argv[i], "--name") && (i + 1 < argc))
+		{
+			name = argv[++i];
+		}
+		else if (!strcmp(argv[i], "--skin") && (i + 1 < argc))
+		{
+			skin = argv[++i];
+		}
+		else if (!strcmp(argv[i], "--load"))
+		{
+			load = true;
+		}
+		else if (!strcmp(argv[i], "--stall"))
+		{
+			stall = true;
+		}
 		else if (!strcmp(argv[i], "--connect"))
 		{
 			do_connect = true;
@@ -655,7 +1042,8 @@ main(int argc, char **argv)
 		}
 		else
 		{
-			printf("usage: q2probe [--relay HOST:PORT] [--connect [--drop-connect N] [--download FILE] [--qport N] [--rejoin]]\n"
+			printf("usage: q2probe [--relay HOST:PORT] [--connect [--drop-connect N] [--download FILE] [--qport N] [--rejoin]\n"
+				   "               [--name NAME] [--skin SKIN] [--load [--stall]]]\n"
 				   "               [--long N] [--rcon CMD] [--password PW] [--check-cvarlist [--strict]] [--join-only --hold MS]\n"
 				   "               [--timeout S] [--quiet MS] [--verbose] room:CODE|udp:HOST:PORT\n"
 				   "       q2probe --relay HOST:PORT --fake-host TEXT [--timeout S]\n");
@@ -781,10 +1169,20 @@ main(int argc, char **argv)
 	if (do_connect)
 	{
 		n = snprintf(text, sizeof(text),
-				"connect %d %d %d \"\\name\\q2probe\\skin\\male/grunt\\rate\\25000\\msg\\1\\hand\\2\"\n",
-				PROTOCOL_VERSION, qport, challenge);
+				"connect %d %d %d \"\\name\\%s\\skin\\%s\\rate\\25000\\msg\\1\\hand\\2\"\n",
+				PROTOCOL_VERSION, qport, challenge, name, skin);
 		Probe_Ask(text, n, "client_connect", reply, sizeof(reply));
 		printf("probe: client_connect\n");
+	}
+
+	if (do_connect && load)
+	{
+		if ((n = Probe_Load(qport, stall)) != 0)
+		{
+			return n;
+		}
+
+		seq = nc_out_seq;
 	}
 
 	if (do_connect && download && ((n = Probe_Download(download, qport, &seq)) != 0))
@@ -999,8 +1397,8 @@ main(int argc, char **argv)
 		Probe_Ask("getchallenge\n", 13, "challenge", reply, sizeof(reply));
 		challenge = atoi(reply + 10);
 		n = snprintf(text, sizeof(text),
-				"connect %d %d %d \"\\name\\q2probe\\skin\\male/grunt\\rate\\25000\\msg\\1\\hand\\2\"\n",
-				PROTOCOL_VERSION, qport, challenge);
+				"connect %d %d %d \"\\name\\%s\\skin\\%s\\rate\\25000\\msg\\1\\hand\\2\"\n",
+				PROTOCOL_VERSION, qport, challenge, name, skin);
 		Probe_Ask(text, n, "client_connect", reply, sizeof(reply));
 		printf("probe: client_connect again\n");
 		seq = 1;
