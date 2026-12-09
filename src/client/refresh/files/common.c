@@ -41,6 +41,11 @@ R_Printf(int level, const char* msg, ...)
 	va_end(argptr);
 }
 
+#ifndef YQ2_STATIC_RENDERER
+/*
+ * A renderer linked statically into the client (YQ2_STATIC_RENDERER)
+ * uses the client's definitions of these instead.
+ */
 void
 Sys_Error(const char *error, ...)
 {
@@ -84,6 +89,7 @@ Com_Error(int code, const char *fmt, ...)
 
 	ri.Sys_Error(code, "%s", text);
 }
+#endif /* !YQ2_STATIC_RENDERER */
 
 /* shared variables */
 refdef_t r_newrefdef;

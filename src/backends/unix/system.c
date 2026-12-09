@@ -427,6 +427,8 @@ Sys_GetGameAPI(void *parms)
 	const char *path, *str_p;
 #ifdef __APPLE__
 	const char *gamename = "game.dylib";
+#elif defined(__EMSCRIPTEN__)
+	const char *gamename = "game.wasm";
 #else
 	const char *gamename = "game.so";
 #endif

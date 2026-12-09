@@ -80,11 +80,16 @@ cvar_t *gl_msaa_samples;
 cvar_t *r_vsync;
 cvar_t *r_retexturing;
 cvar_t *r_scale8bittextures;
+#ifndef YQ2_STATIC_RENDERER
+/* defined by the client when the renderer is linked into it */
 cvar_t *vid_fullscreen;
+#endif
 cvar_t *r_mode;
 cvar_t *r_customwidth;
 cvar_t *r_customheight;
+#ifndef YQ2_STATIC_RENDERER
 cvar_t *vid_gamma;
+#endif
 cvar_t *gl_anisotropic;
 cvar_t *gl_texturemode;
 cvar_t *gl_drawbuffer;

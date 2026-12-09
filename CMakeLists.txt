@@ -71,6 +71,36 @@ option(GLES1_RENDERER "Build the GLES1 renderer" OFF)
 option(GLES3_RENDERER "Build the GLES3 renderer" ON)
 option(SOFT_RENDERER "Build the software renderer" ON)
 option(XDG_SUPPORT "Use XDG Directories to store user data" ON)
+option(YQ2_BUILD_CLIENT "Build the client and the renderers (needs SDL and OpenGL), not only q2ded and the game" ON)
+
+# The browser build (emcmake cmake ...). The client is built with the GLES3
+# renderer (WebGL2) linked in statically and the game as an Emscripten side
+# module, baseq2/game.wasm. There is no dedicated server, cURL, OpenAL or XDG.
+# See doc/browser-port/PLAN.md.
+if(EMSCRIPTEN)
+	set(YQ2_BUILD_CLIENT ON)
+	set(CURL_SUPPORT OFF)
+	set(OPENAL_SUPPORT OFF)
+	set(SDL3_SUPPORT ON)
+	set(GL1_RENDERER OFF)
+	set(GL3_RENDERER OFF)
+	set(GLES1_RENDERER OFF)
+	set(GLES3_RENDERER OFF) # not as a library, see the quake2 target below
+	set(SOFT_RENDERER OFF)
+	set(XDG_SUPPORT OFF)
+
+	# Main module flavour: 2 exports only stuff/emscripten/game-abi.txt,
+	# 1 exports everything (for size comparisons only).
+	set(YQ2_EM_MAIN_MODULE "2" CACHE STRING "Emscripten MAIN_MODULE mode (2 or 1)")
+
+	# Every module is position independent (-fPIC, executables too, as
+	# dynamic linking requires) and uses wasm exceptions for setjmp/longjmp,
+	# the game module and mods included.
+	set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+	set(CMAKE_C_COMPILE_OPTIONS_PIE ${CMAKE_C_COMPILE_OPTIONS_PIC})
+	add_compile_options(-sSUPPORT_LONGJMP=wasm -fwasm-exceptions)
+	add_link_options(-sSUPPORT_LONGJMP=wasm -fwasm-exceptions)
+endif()
 
 set(SYSTEMDIR "" CACHE STRING "Override the system default directory")
 
@@ -110,7 +140,10 @@ set(cpu ${CMAKE_SYSTEM_PROCESSOR})
 # (e.g. x86_64 instead of i686). Instead of fixing this, CMake eventually updated their documentation in 3.20,
 # now it's officially the same as CMAKE_HOST_SYSTEM_PROCESSOR except when cross-compiling (where it's explicitly set)
 # So we gotta figure out the actual target CPU type ourselves..
-if(NOT (CMAKE_SYSTEM_PROCESSOR STREQUAL CMAKE_HOST_SYSTEM_PROCESSOR))
+if(EMSCRIPTEN)
+	# Emscripten's toolchain file claims x86.
+	set(cpu "wasm32")
+elseif(NOT (CMAKE_SYSTEM_PROCESSOR STREQUAL CMAKE_HOST_SYSTEM_PROCESSOR))
 	# special case: cross-compiling, here CMAKE_SYSTEM_PROCESSOR should be correct, hopefully
 	# (just leave cpu at ${CMAKE_SYSTEM_PROCESSOR})
 elseif(MSVC)
@@ -186,13 +219,28 @@ endif()
 # Required libraries to build the different components of the binaries. Find
 # them and add the include/linker directories and flags (in case the package
 # manager find it in a weird place).
-if (SDL3_SUPPORT)
+if(EMSCRIPTEN)
+	# Emscripten's SDL3 port, added to the quake2 target below.
+	add_definitions(-DUSE_SDL3)
+elseif(NOT YQ2_BUILD_CLIENT)
+	# q2ded and the game don't need SDL.
+elseif (SDL3_SUPPORT)
 	find_package(SDL3 REQUIRED)
 	add_definitions(-DUSE_SDL3)
 else()
 	find_package(SDL2 REQUIRED)
 	list(APPEND yquake2IncludeDirectories "${SDL2_INCLUDE_DIR}/..")
 	list(APPEND yquake2SDLLinkerFlags ${SDL2_LIBRARY})
+endif()
+
+if(NOT YQ2_BUILD_CLIENT)
+	set(CURL_SUPPORT OFF)
+	set(OPENAL_SUPPORT OFF)
+	set(GL1_RENDERER OFF)
+	set(GL3_RENDERER OFF)
+	set(GLES1_RENDERER OFF)
+	set(GLES3_RENDERER OFF)
+	set(SOFT_RENDERER OFF)
 endif()
 
 if(GL1_RENDERER)
@@ -253,12 +301,18 @@ if(${OPENAL_SUPPORT})
 endif()
 
 # General linker flags.
-if(NOT MSVC)
+if(EMSCRIPTEN)
+	# Nothing: libm and libdl are part of Emscripten's libc, -rdynamic
+	# would export every visible symbol and the game module is supposed
+	# to have undefined (imported) symbols.
+elseif(NOT MSVC)
 	list(APPEND yquake2LinkerFlags m)
 endif()
 list(APPEND yquake2LinkerFlags ${CMAKE_DL_LIBS})
 
-if(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
+if(EMSCRIPTEN)
+	# See above.
+elseif(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
 	if(!MSVC)
 		list(APPEND yquake2LinkerFlags "-static-libgcc")
 	endif()
@@ -274,7 +328,7 @@ else()
 	endif()
 endif()
 
-if(NOT ${CMAKE_SYSTEM_NAME} MATCHES "Darwin" AND NOT ${CMAKE_SYSTEM_NAME} MATCHES "OpenBSD" AND NOT WIN32)
+if(NOT ${CMAKE_SYSTEM_NAME} MATCHES "Darwin" AND NOT ${CMAKE_SYSTEM_NAME} MATCHES "OpenBSD" AND NOT WIN32 AND NOT EMSCRIPTEN)
 	list(APPEND yquake2LinkerFlags "-Wl,--no-undefined")
 endif()
 
@@ -730,7 +784,56 @@ set(SOFT-Header
 
 # Main Quake 2 executable
 
-if(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
+if(EMSCRIPTEN)
+	# The main module exports the C library functions a game module may
+	# import (stuff/emscripten/game-abi.txt) and main().
+	set(yquake2EmGameABI ${CMAKE_SOURCE_DIR}/stuff/emscripten/game-abi.txt)
+	set(yquake2EmExports ${CMAKE_BINARY_DIR}/main-exports.txt)
+	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${yquake2EmGameABI})
+	file(READ ${yquake2EmGameABI} yquake2EmExportsContent)
+	file(CONFIGURE OUTPUT ${yquake2EmExports} CONTENT "${yquake2EmExportsContent}_main\n" @ONLY)
+
+	# Link options of every main module (quake2 and the gameload test).
+	set(yquake2EmMainLinkOptions
+		-sMAIN_MODULE=${YQ2_EM_MAIN_MODULE}
+		-sEXPORTED_FUNCTIONS=@${yquake2EmExports}
+		-sALLOW_MEMORY_GROWTH
+		-sINITIAL_MEMORY=64MB
+		-sSTACK_SIZE=8MB
+		-sFORCE_FILESYSTEM
+		-sEXPORTED_RUNTIME_METHODS=FS
+		-lidbfs.js
+		)
+
+	# The GLES3 renderer is linked in. shared.c, md4.c and hunk.c are
+	# already part of the client.
+	set(GLES3-Static-Source ${GL3-Source} ${Glad-GLES3-Source})
+	list(REMOVE_ITEM GLES3-Static-Source ${COMMON_SRC_DIR}/shared/shared.c ${COMMON_SRC_DIR}/md4.c)
+
+	add_executable(quake2 ${Client-Source} ${Client-SDL-Source} ${Client-Header}
+			${Platform-Specific-Source} ${Backends-Generic-Source}
+			${GLES3-Static-Source} ${GL3-Header} ${Glad-GLES3-Header})
+	set_target_properties(quake2 PROPERTIES
+			SUFFIX ".html"
+			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/release
+			LINK_DEPENDS ${yquake2EmExports}
+			)
+	target_include_directories(quake2 PRIVATE ${REF_SRC_DIR}/gl3/glad-gles3/include)
+	target_compile_definitions(quake2 PRIVATE YQ2_STATIC_RENDERER YQ2_GL3_GLES3=1 YQ2_GL3_GLES=1)
+	target_compile_options(quake2 PRIVATE --use-port=sdl3)
+	target_link_options(quake2 PRIVATE ${yquake2EmMainLinkOptions} --use-port=sdl3
+			-sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sGL_ENABLE_GET_PROC_ADDRESS)
+
+	# Loads baseq2/game.wasm with stub imports, see stuff/emscripten/test/.
+	add_executable(gameload ${CMAKE_SOURCE_DIR}/stuff/emscripten/test/gameload.c)
+	set_target_properties(gameload PROPERTIES
+			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test
+			LINK_DEPENDS ${yquake2EmExports}
+			)
+	target_link_options(gameload PRIVATE ${yquake2EmMainLinkOptions})
+elseif(NOT YQ2_BUILD_CLIENT)
+	# Only q2ded and the game.
+elseif(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
 	add_executable(yquake2 WIN32 ${Client-Source} ${Client-SDL-Source} ${Client-Header}
 			${Platform-Specific-Source} ${Backends-Generic-Source})
 	set_target_properties(yquake2 PROPERTIES
@@ -769,6 +872,7 @@ else()
 endif()
 
 # Quake 2 Dedicated Server
+if(NOT EMSCRIPTEN)
 add_executable(q2ded ${Server-Source} ${Server-Header} ${Platform-Specific-Source}
 		${Backends-Generic-Source})
 set_target_properties(q2ded PROPERTIES
@@ -779,6 +883,7 @@ if(${CMAKE_SYSTEM_NAME} MATCHES "Windows")
 	target_link_libraries(q2ded ${yquake2LinkerFlags} ${yquake2ZLibLinkerFlags} ws2_32 winmm)
 else()
 	target_link_libraries(q2ded ${yquake2LinkerFlags} ${yquake2ServerLinkerFlags} ${yquake2ZLibLinkerFlags})
+endif()
 endif()
 
 # Build the game dynamic library
@@ -800,6 +905,21 @@ else() # single-config, like normal Makefiles
 		)
 endif()
 target_link_libraries(game ${yquake2LinkerFlags})
+
+if(EMSCRIPTEN)
+	# baseq2/game.wasm, a side module loaded with dlopen(). It must not
+	# import anything the main module doesn't export, check that.
+	set_target_properties(game PROPERTIES SUFFIX ".wasm")
+	target_link_options(game PRIVATE -sSIDE_MODULE=1)
+	add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/game-abi.stamp
+			COMMAND ${CMAKE_COMMAND} -E env NODE=${CMAKE_CROSSCOMPILING_EMULATOR}
+				${CMAKE_SOURCE_DIR}/stuff/emscripten/check-game-abi.sh
+				$<TARGET_FILE:game> ${yquake2EmGameABI}
+			COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_BINARY_DIR}/game-abi.stamp
+			DEPENDS game ${yquake2EmGameABI} ${CMAKE_SOURCE_DIR}/stuff/emscripten/check-game-abi.sh
+			VERBATIM)
+	add_custom_target(check-game-abi ALL DEPENDS ${CMAKE_BINARY_DIR}/game-abi.stamp)
+endif()
 
 if(${GL1_RENDERER})
 

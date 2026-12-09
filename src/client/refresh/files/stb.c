@@ -26,6 +26,7 @@
  * =======================================================================
  */
 
+#include <limits.h>
 #include <stdlib.h>
 
 #include "../ref_shared.h"
@@ -39,8 +40,12 @@
 #define STBI_FREE(p)       free(p)
 // Switch of the thread local stuff. Breaks mingw under Windows.
 #define STBI_NO_THREAD_LOCALS
-// include implementation part of stb_image into this file
+// include implementation part of stb_image into this file, unless the
+// renderer is linked into the client, which already has it (cl_image.c,
+// built with the same STBI_* options as above)
+#ifndef YQ2_STATIC_RENDERER
 #define STB_IMAGE_IMPLEMENTATION
+#endif
 #include "stb_image.h"
 
 // include resize implementation

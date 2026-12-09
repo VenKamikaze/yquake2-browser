@@ -1,7 +1,8 @@
 # Browser port and vnet networking: work plan
 
-Status: plan, nothing implemented yet. This file is the hand-off for the chunks
-below; each chunk is meant to be finished, reviewed and fixed in one session.
+Status: C1 implemented (see its implementation notes); C2 onwards is plan.
+This file is the hand-off for the chunks below; each chunk is meant to be
+finished, reviewed and fixed in one session.
 
 Repos and pins:
 
@@ -321,6 +322,60 @@ care; C6 needs C2 and C5.
 - **Depends on:** nothing. **Risk:** medium (static renderer de-dup, port
   flags under CMake). **Tier:** advanced — touches build, renderer and
   dynamic-linking flags at once, and its choices bind every later chunk.
+- **Implementation notes (C1, as built):**
+  - Commands: `stuff/emscripten/setup.sh` (writes `$DEPS_DIR/env.sh`),
+    `stuff/emscripten/build.sh` (extra arguments go to CMake),
+    `node stuff/emscripten/test/gameload.test.js [build-web]`,
+    `stuff/emscripten/check-game-abi.sh [game.wasm [game-abi.txt]]`
+    (also a build step, target `check-game-abi`),
+    `stuff/emscripten/fetch-demo-data.sh` (`DEMO_EXE=` reuses a download).
+    `setup.sh` also honours `SDL3_DIR` (reuse an SDL checkout of the tag).
+  - The static renderer in `vid.c` is selected by `YQ2_STATIC_RENDERER`
+    (set only by the Emscripten build) rather than `__EMSCRIPTEN__`, because
+    that is what makes `GetRefAPI` a linked-in symbol; `VID_HasRenderer`
+    reports only `gles3` then. `vid_renderer` is ignored.
+  - **D3 correction:** Emscripten's `dlopen` does *not* fail on a missing
+    function import. It installs a lazy stub that resolves on the first
+    call (`proxyHandler` in the generated JS), and an unresolved one then
+    fails with an unhelpful JS `TypeError` ("resolved is not a function";
+    seen in a release build: `dlopen` of a game whose `strtok` was not
+    exported succeeded). So the clear error comes from `check-game-abi.sh` at build time. C2
+    should add a pre-check in `Sys_GetGameAPI` under `__EMSCRIPTEN__`
+    (an `EM_JS` comparing `WebAssembly.Module.imports` of the file with
+    the main module's symbols) to name missing symbols for third-party mods.
+  - `check-game-abi.sh` reads imports with node's
+    `WebAssembly.Module.imports`; `llvm-nm` on a linked side module lists
+    only its exports. `llvm-nm game.wasm` shows `GetGameAPI` plus the two
+    linker-generated `__wasm_apply_data_relocs` and `__wasm_call_ctors`,
+    which every side module exports for the loader. The script fails on any
+    `env` function or `GOT.func` import not in the list and on any
+    `GOT.mem` import (data such as `stderr` can't be exported through
+    `EXPORTED_FUNCTIONS`); it warns about exports besides `GetGameAPI`.
+  - `game-abi.txt` has 168 symbols (baseq2 imports 33). `sniprintf` and
+    `__small_snprintf` don't exist in Emscripten's libc and are not listed.
+    `_main` is appended into a generated `build-web/main-exports.txt`
+    because `EXPORTED_FUNCTIONS` can only be given once.
+  - The main-module flags are shared by `quake2` and `gameload` (CMake list
+    `yquake2EmMainLinkOptions`) and additionally contain
+    `-sEXPORTED_RUNTIME_METHODS=FS` (the test runner, and C2's loader, write
+    files into MEMFS). SDL/WebGL flags are only on `quake2`.
+  - The game stays `add_library(game MODULE)` with `SUFFIX .wasm` and
+    `-sSIDE_MODULE=1`; Emscripten 6.0.13's toolchain file supports shared
+    libraries with CMake 3.31. `CMAKE_C_COMPILE_OPTIONS_PIE` is set to
+    `-fPIC` so executables compile with `-fPIC`, not `-fPIE`.
+  - `-DYQ2_BUILD_CLIENT=OFF` also turns cURL, OpenAL and all renderers off,
+    so a server-only configure needs neither SDL, OpenGL nor cURL.
+  - Small fixes found on the way: `stb.c` needs `<limits.h>` once it no
+    longer contains the stb_image implementation; the Emscripten hunk
+    allocates `maxhunksize + sizeof(size_t)` because `Hunk_Alloc`'s bound
+    allows 8 bytes past `maxhunksize` (hidden natively by page rounding).
+  - Sizes (Release, `-O2`, raw / `gzip -9`): `quake2.wasm` 1 475 733 /
+    524 860 bytes, `quake2.js` 278 348 / 65 085, `baseq2/game.wasm`
+    450 245 / 127 042. With `-DYQ2_EM_MAIN_MODULE=1` (comparison only):
+    `quake2.wasm` 2 464 019 / 956 700, `quake2.js` 610 782 / 135 833,
+    i.e. `MAIN_MODULE=2` saves ~0.99 MB raw / ~0.43 MB gzipped on the wasm.
+  - Not done here (C2): `quake2.html` in Chromium currently stops at the
+    "shouldn't be run as root" check, as expected.
 
 ### C2. Runtime bring-up: main loop, platform layer, data loading, single player
 

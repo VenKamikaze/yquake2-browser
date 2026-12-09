@@ -305,6 +305,15 @@ const char* lib_ext = "dll";
 const char* lib_ext = "so";
 #endif
 
+#ifdef YQ2_STATIC_RENDERER
+/*
+ * The GLES3 renderer is linked into the client (the browser build
+ * does this). There is no library to load and vid_renderer is ignored.
+ */
+#define STATIC_RENDERER_NAME "gles3"
+refexport_t GetRefAPI(refimport_t imp);
+static GetRefAPI_t static_GetRefAPI = GetRefAPI;
+#else
 /*
  * Returns platform specific path to a renderer lib.
  */
@@ -313,6 +322,7 @@ VID_GetRendererLibPath(const char *renderer, char *path, size_t len)
 {
 	snprintf(path, len, "%sref_%s.%s", Sys_GetBinaryDir(), renderer, lib_ext);
 }
+#endif
 
 /*
  * Checks if a renderer DLL is available.
@@ -320,6 +330,9 @@ VID_GetRendererLibPath(const char *renderer, char *path, size_t len)
 qboolean
 VID_HasRenderer(const char *renderer)
 {
+#ifdef YQ2_STATIC_RENDERER
+	return strcmp(renderer, STATIC_RENDERER_NAME) == 0;
+#else
 	char reflib_path[MAX_OSPATH] = {0};
 	VID_GetRendererLibPath(renderer, reflib_path, sizeof(reflib_path));
 
@@ -329,6 +342,7 @@ VID_HasRenderer(const char *renderer)
 	}
 
 	return false;
+#endif
 }
 
 /*
@@ -386,7 +400,9 @@ VID_LoadRenderer(void)
 	GetRefAPI_t	GetRefAPI;
 
 	char reflib_name[64] = {0};
+#ifndef YQ2_STATIC_RENDERER
 	char reflib_path[MAX_OSPATH] = {0};
+#endif
 
 	// If the refresher is already active we need
 	// to shut it down before loading a new one
@@ -395,6 +411,11 @@ VID_LoadRenderer(void)
 	// Log what we're doing.
 	Com_Printf("----- refresher initialization -----\n");
 
+#ifdef YQ2_STATIC_RENDERER
+	snprintf(reflib_name, sizeof(reflib_name), "ref_%s (built-in)", STATIC_RENDERER_NAME);
+	Com_Printf("Using renderer: %s\n", reflib_name);
+	GetRefAPI = static_GetRefAPI;
+#else
 	snprintf(reflib_name, sizeof(reflib_name), "ref_%s.%s", vid_renderer->string, lib_ext);
 	VID_GetRendererLibPath(vid_renderer->string, reflib_path, sizeof(reflib_path));
 	Com_Printf("Loading library: %s\n", reflib_name);
@@ -418,6 +439,7 @@ VID_LoadRenderer(void)
 
 		return false;
 	}
+#endif
 
 	// Fill in the struct exported to the renderer.
 	// FIXME: Do we really need all these?

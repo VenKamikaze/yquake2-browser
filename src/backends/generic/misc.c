@@ -29,8 +29,8 @@
 
 #include "../../common/header/shared.h"
 
-#if defined(__linux) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__sun) || defined(__APPLE__)
-#include <unistd.h> // readlink(), amongst others
+#if defined(__linux) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__sun) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+#include <unistd.h> // readlink(), getcwd(), amongst others
 #endif
 
 #if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
@@ -127,6 +127,11 @@ static void SetExecutablePath(char* exePath)
 
 	// TODO: realpath() ?
 	// TODO: no idea what this is if the executable is in an app bundle
+#elif defined(__EMSCRIPTEN__)
+
+	// There is no executable file in a browser.
+	exePath[0] = '\0';
+
 #elif defined(__HAIKU__)
 	if (find_path(B_APP_IMAGE_SYMBOL, B_FIND_PATH_IMAGE_PATH, NULL, exePath, PATH_MAX) != B_OK)
 	{

@@ -36,6 +36,89 @@
 
 #include "../../../common/header/common.h"
 
+#ifdef __EMSCRIPTEN__
+
+/*
+ * Emscripten can't unmap part of a mapping, so the hunk is a plain
+ * heap block there. Hunk_End() shrinks it in place; the allocator
+ * never moves a block that gets smaller, which is checked anyway,
+ * because the pointers already handed out must stay valid.
+ */
+
+#include <stdlib.h>
+
+byte *membase;
+size_t maxhunksize;
+size_t curhunksize;
+
+void *
+Hunk_Begin(int maxsize)
+{
+	/* plus 32 bytes for cacheline */
+	maxhunksize = maxsize + sizeof(size_t) + 32;
+	curhunksize = 0;
+
+	/* mmap() returns zeroed memory, keep that behaviour. Hunk_Alloc()
+	   checks against maxhunksize without the size header, so add it. */
+	membase = calloc(1, maxhunksize + sizeof(size_t));
+
+	if (membase == NULL)
+	{
+		Sys_Error("unable to allocate %d bytes", maxsize);
+	}
+
+	*((size_t *)membase) = curhunksize;
+
+	return membase + sizeof(size_t);
+}
+
+void *
+Hunk_Alloc(int size)
+{
+	byte *buf;
+
+	/* round to cacheline */
+	size = (size + 31) & ~31;
+
+	if (curhunksize + size > maxhunksize)
+	{
+		Sys_Error("%s: overflow %d > %d",
+			__func__, curhunksize + size, maxhunksize);
+	}
+
+	buf = membase + sizeof(size_t) + curhunksize;
+	curhunksize += size;
+	return buf;
+}
+
+int
+Hunk_End(void)
+{
+	byte *n;
+
+	n = realloc(membase, curhunksize + sizeof(size_t));
+
+	if (n != membase)
+	{
+		Sys_Error("Hunk_End: Could not shrink block in place");
+	}
+
+	*((size_t *)membase) = curhunksize + sizeof(size_t);
+
+	return curhunksize;
+}
+
+void
+Hunk_Free(void *base)
+{
+	if (base)
+	{
+		free(((byte *)base) - sizeof(size_t));
+	}
+}
+
+#else /* !__EMSCRIPTEN__ */
+
 #if defined(__FreeBSD__) || defined(__OpenBSD__)
  #include <machine/param.h>
  #define MAP_ANONYMOUS MAP_ANON
@@ -172,3 +255,4 @@ Hunk_Free(void *base)
 	}
 }
 
+#endif /* !__EMSCRIPTEN__ */

@@ -4,3 +4,8 @@
 *.mk
 *.user
 *.d
+
+# Browser port: build-web/ and build-deps/ (toolchain, SDL, downloaded
+# demo data) are covered by /build*/ above. Never commit game data.
+*.pak
+*.pkz
