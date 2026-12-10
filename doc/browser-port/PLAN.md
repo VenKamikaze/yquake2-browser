@@ -2156,14 +2156,23 @@ sequential is safer.
     files of `web/`, `quake2.{js,wasm}`, every `*/game.wasm` the build has,
     `LICENSE`, `MANIFEST.txt` and `SHA256SUMS`; `--with-demo` /
     `--demo-exe FILE` add the unmodified demo archive and `license.txt`
-    through `scripts/fetch-demo-for-deploy.sh`. It refuses a stale build (a
-    page file that differs from `web/`), a `config.js` with a relay or with
-    `testMode` on, and any `.pak/.pkz/.pk3/.wad/.bsp` in the package.
+    through `scripts/fetch-demo-for-deploy.sh`. `LICENSE.vnet` (MIT) is
+    shipped too. It packs a fixed list of page files and refuses anything
+    else in `web/` (strays, dotfiles, directories, symlinks), a stale build
+    (a page file that differs from `web/`), a `config.js` that, run in
+    `node:vm`, has a relay or `testMode` on, a symlink, a file named
+    `.pak/.pkz/.pk3/.wad/.bsp`, and any file that starts with `PACK`, `PK`
+    or `MZ` (except the verified demo archive). `-dirty` comes from
+    `git status --porcelain`.
   - **`scripts/test-all.sh`**: builds (incrementally) what the chosen steps
     need, runs the 16 test steps, one process group each, prints one line per
     step and a summary, exits 0 only if all passed, writes logs to
     `build/test-all/`, and fails on a leftover relay, server, client or
-    browser process. Options `--skip-slow` (web-lobby, web-netplay), `--skip-browser`,
+    browser process: only processes that carry this run's marker variable
+    (`YQ2_TEST_ALL`, in their environment, inherited by everything a step
+    starts) are looked at and killed, so other users' and other runs'
+    processes are never touched. `--only` that matches no step exits 2 before
+    it touches the logs. Options `--skip-slow` (web-lobby, web-netplay), `--skip-browser`,
     `--no-build`, `--only REGEX`, `--fail-fast`, `--list`, `--verbose`. A full
     run is about 22 minutes here.
   - **`tests/deploy/`**: `check-deploy.sh` takes the fenced blocks marked
@@ -2178,7 +2187,16 @@ sequential is safer.
     version installed here) with `package-lock.json` (`npm ci
     --ignore-scripts`; `node_modules/` is git-ignored); the tests load it
     through `tests/tools/playwright.js`, which refuses another version
-    (`PW_ANY_VERSION=1` skips the check).
+    (only `PW_ANY_VERSION=1` skips the check).
+  - **Review fixes** (C9 fix pass): the sweep above; the package refusals;
+    the guide's WebTransport/HTTP-3 port clash (Caddy `protocols h1 h2`, no
+    nginx `quic`, or a separate address), a hardened unit, the nginx port-80
+    redirect, `LICENSE.vnet`, the console messages, the cvar descriptions
+    (`net_relay` natively, `net_relay_wt`), the `-origins` comma rule; the
+    deploy test now runs the guide's unpack block as written, its trial
+    line and a second config edit, writes its tarball and relay binary into
+    its scratch directory, and prints the native client's output when the
+    join fails.
   - **Failure proofs** (broken in a copy, saw red, restored): the guide's
     `config.js` `sed` not matching: 4 checks fail (no relay in the served
     copy, no Host button); the guide's `-origins` naming another host: the

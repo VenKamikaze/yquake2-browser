@@ -7,7 +7,7 @@
 # build/test-all/NAME.log (the end of a failed step's log is printed).
 #
 #   scripts/test-all.sh                   # build what is needed, then everything (about 25 minutes)
-#   scripts/test-all.sh --skip-slow       # leave out the two longest steps (web-lobby, web-netplay: about 15 of the 25 minutes)
+#   scripts/test-all.sh --skip-slow       # leave out the two longest steps (web-lobby, web-netplay: about 14 of the 22 minutes)
 #   scripts/test-all.sh --skip-browser    # no Chromium: leaves out web-* and deploy (the native, ABI and relay steps run)
 #   scripts/test-all.sh --no-build        # use the existing builds (otherwise the build scripts run first; they are
 #                                         # incremental, and need the toolchains: scripts/setup.sh, setup-emsdk.sh)
@@ -26,8 +26,8 @@
 # Emscripten (scripts/setup-emsdk.sh).
 #
 # Nothing is left running: every step runs in its own process group, which is stopped when the step ends, and at the
-# end a process of the kinds the tests start (relay, q2ded, q2probe, the native client, Chromium, Xvfb) that was not
-# there when the runner started is stopped and counted as a failure of its own ("leftover").
+# end a process that carries this run's marker (YQ2_TEST_ALL, see below) is stopped and counted as a failure of its
+# own ("leftover"); other processes are never touched, whatever their name.
 set -uo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -87,18 +87,40 @@ if [ "$list" = 1 ]; then
 	exit 0
 fi
 if [ -n "$only" ]; then
-	echo | grep -Eq "$only" 2>/dev/null
+	echo | grep -Eq -e "$only" 2>/dev/null
 	[ $? -le 1 ] || { echo "test-all.sh: bad regular expression for --only" >&2; exit 2; }
+	nsel=0
+	for s in "${steps[@]}"; do IFS='|' read -r n k c <<<"$s"; echo "$n" | grep -Eq -e "$only" && nsel=$((nsel + 1)); done
+	[ "$nsel" -gt 0 ] || { echo "test-all.sh: --only '$only' matches no step (see --list)" >&2; exit 2; }
 fi
 
 mkdir -p "$logdir"
 rm -f "$logdir"/*.log
 
 # ---- processes -----------------------------------------------------------------------------------------------------
-# (matched by the name of the program, not its command line, which a path of this repository would match too)
-kinds=(vnet-relay q2ded q2probe quake2 chrome headless_shell Xvfb xvfb-run)
-snapshot() { local k; for k in "${kinds[@]}"; do pgrep -x "$k" 2>/dev/null; done; }
-base_pids="$(snapshot | sort -u)"
+# Every step runs with this variable in its environment, which its children inherit (Playwright passes it to the
+# browser, the tests to the relay, the servers and the clients, also those started in sessions of their own). The
+# end-of-run sweep looks only for processes that carry this run's value, so it can never touch a process that
+# merely has the same name (a developer's own browser, say).
+YQ2_TEST_ALL="$$.$RANDOM$RANDOM.$(date +%s)"
+export YQ2_TEST_ALL
+marked() {	# the pids of live processes with this run's marker, other than this script and what it runs right now
+	local d p st anc
+	for d in /proc/[0-9]*; do
+		p="${d#/proc/}"
+		[ "$p" = "$$" ] && continue
+		{ tr '\0' '\n' < "$d/environ"; } 2>/dev/null | grep -qxF "YQ2_TEST_ALL=$YQ2_TEST_ALL" || continue
+		st="$(sed 's/^[^)]*) //' "$d/stat" 2>/dev/null)"
+		case "${st:0:1}" in Z|X|"") continue ;; esac
+		# not one of our own subshells (those have this script as an ancestor)
+		anc="$(echo "$st" | cut -d' ' -f2)"
+		while [ -n "$anc" ] && [ "$anc" -gt 1 ]; do
+			[ "$anc" = "$$" ] && continue 2
+			anc="$(sed 's/^[^)]*) //' "/proc/$anc/stat" 2>/dev/null | cut -d' ' -f2)"
+		done
+		echo "$p"
+	done
+}
 stop_group() {	# PGID: TERM, a moment, then KILL
 	local g="$1" i
 	kill -TERM -- "-$g" 2>/dev/null || return 0
@@ -150,22 +172,15 @@ skip_step() {
 }
 
 finish() {
-	# leftovers: a process of the kinds above that was not there at the start and is still alive (a zombie is not; a
-	# process that is only just exiting gets a few seconds)
-	local p left="" i
+	# leftovers: a process that carries this run's marker and is still alive (a zombie is not; one that is only just
+	# exiting gets a few seconds). Only those are stopped.
+	local p left="" i desc=""
 	for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
-		left=""
-		for p in $(snapshot | sort -u); do
-			grep -qx "$p" <<<"$base_pids" && continue
-			[ -r "/proc/$p/stat" ] || continue
-			case "$(sed 's/^[^)]*) //' "/proc/$p/stat" 2>/dev/null | cut -c1)" in Z|X|"") continue ;; esac
-			left="$left $p"
-		done
+		left="$(marked)"
 		[ -z "$left" ] && break
 		sleep 0.5
 	done
 	if [ -n "$left" ]; then
-		local desc=""
 		for p in $left; do
 			desc="$desc $p($(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | cut -c1-50))"
 			kill -KILL "$p" 2>/dev/null
@@ -187,7 +202,7 @@ finish() {
 }
 
 # ---- the build, then the tests -------------------------------------------------------------------------------------
-want() { [ -z "$only" ] || echo "$1" | grep -Eq "$only"; }
+want() { [ -z "$only" ] || echo "$1" | grep -Eq -e "$only"; }
 
 if [ "$build" = 1 ]; then
 	# (the build steps are only run when a test that is going to run needs them)
@@ -198,7 +213,7 @@ if [ "$build" = 1 ]; then
 		[[ "$k" == *slow* && "$skip_slow" = 1 ]] && continue
 		[[ "$k" == browser* && "$skip_browser" = 1 ]] && continue
 		case "$n" in unit) ;; *) need_data=1 ;; esac
-		case "$n" in net-*|deploy) need_native=1 ;; esac
+		case "$n" in net-*|deploy|web-netplay) need_native=1 ;; esac
 		[ "$n" = abi ] || [[ "$k" == browser* ]] && need_wasm=1
 		[[ "$k" == browser* ]] && need_browser=1
 	done

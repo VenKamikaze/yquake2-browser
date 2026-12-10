@@ -22,7 +22,7 @@ No relay address, host name or domain is built into the game or the page: **the 
 ```
 browser ──HTTPS (TCP 443)──▶ web server ──▶ /var/www/quake2   the page, the game, the demo data
         ──WSS   (TCP 443)──▶ web server ──▶ /vnet ──▶ relay 127.0.0.1:8080   (WebSocket)
-        ──QUIC  (UDP 443)───────────────────────────▶ relay :443             (WebTransport, optional)
+        ──QUIC  (UDP 443)───────────────────────────▶ relay :443             (WebTransport, optional: see below)
 native  ──UDP 7777──────────────────────────────────▶ relay :7777
 ```
 
@@ -37,7 +37,7 @@ visitor's browser: the data is kept there, nothing is uploaded, no cookie is set
 | 443 | TCP | the web server: the page, the data and the browsers' WebSocket (`/vnet`) | yes |
 | 80 | TCP | the web server: the certificate's HTTP challenge and the redirect to HTTPS | if your CA needs it |
 | 7777 | UDP | the relay: native players | only if native players are to join |
-| 443 | UDP | the relay: WebTransport (HTTP/3) for browsers | no (see [WebTransport](#webtransport-optional)) |
+| 443 | UDP | the relay: WebTransport (HTTP/3) for browsers; **the web server must not use UDP 443 on that address** | no (see [WebTransport](#webtransport-optional)) |
 
 Never open the relay's own HTTP (8080) or stats (8081) ports to the world: they stay on `127.0.0.1`.
 
@@ -74,22 +74,25 @@ The tarball holds one directory with exactly what the site serves, and nothing e
 | `quake2.js`, `quake2.wasm` | the engine (about 1.5 MB, 0.5 MB gzipped) |
 | `baseq2/game.wasm`, `ctf/`, `xatrix/`, `rogue/` `game.wasm` | the game modules (0.2 to 0.7 MB each; the addons are only in it when the build had them, and are used only for players who have that game's data) |
 | `q2-314-demo-x86.exe`, `license.txt` | the id Software demo, **unmodified**, and its licence; only with `--with-demo` / `--demo-exe` |
-| `LICENSE`, `MANIFEST.txt`, `SHA256SUMS` | the licence of this software, what the package is (version, source commit) and a checksum of every file |
+| `LICENSE`, `LICENSE.vnet`, `MANIFEST.txt`, `SHA256SUMS` | the licence of this software (GPL-2.0-or-later), the licence of the vnet code in it (MIT), what the package is (version, source commit) and a checksum of every file |
 
-**No game data is in the package except that demo archive.** The script refuses to pack a `.pak`, `.pkz`, `.pk3`,
-`.wad` or `.bsp`, and refuses a `config.js` that names a relay or has `testMode` on. Nothing in the files is a test hook that
-works on a public site (section 3).
+**No game data is in the package except that demo archive.** The script packs only a fixed list of page files
+from `web/` and refuses anything else there (a stray file, a directory, a symlink); it refuses a `config.js` that,
+when it is run, names a relay or has `testMode` on (it is evaluated, not searched for text); it refuses a build that
+differs from the page files; and it refuses a symlink, a file named `.pak`, `.pkz`, `.pk3`, `.wad` or `.bsp`, and
+any file that begins like a pak (`PACK`), a zip (`PK`) or a Windows executable (`MZ`), under any name, except the
+verified demo archive. Nothing in the files is a test hook that works on a public site (section 3).
 
 ## 2. Put the files on the server
 
 ```bash
-scp build/dist/yquake2-browser-VERSION.tar.gz you@game.example.org:/tmp/       # then on the server:
+scp build/dist/yquake2-browser-VERSION.tar.gz you@game.example.org:/tmp/       # then, on the server (this line is not run by the test):
 ```
 
 <!-- check-deploy: unpack -->
 ```bash
 sudo install -d /var/www/quake2
-sudo tar -xzf yquake2-browser-VERSION.tar.gz --strip-components=1 -C /var/www/quake2
+sudo tar -xzf /tmp/yquake2-browser-VERSION.tar.gz --strip-components=1 -C /var/www/quake2
 cd /var/www/quake2 && sha256sum -c SHA256SUMS
 ```
 
@@ -145,10 +148,19 @@ a site. `tests/deploy/check-deploy.sh` serves the package with exactly this.
 
 `/etc/caddy/Caddyfile`; Caddy gets and renews the certificate by itself, serves `.wasm` as `application/wasm`,
 and forwards `/vnet` (the relay's `README.md`, "TLS (`wss://`) in front of the relay", has this and the nginx
-version):
+version). The first block turns **HTTP/3 off**: Caddy 2.6 and later serve HTTP/3 on UDP 443 by default, which is the
+port the relay's WebTransport needs on the same address (a relay started with `-wt :443` then fails with "address
+already in use", and the unit's `Restart=on-failure` loops). Leave that block out if the relay has no `-wt` or its
+own address (see [WebTransport](#webtransport-optional)); browsers lose nothing by the page coming over HTTP/2:
 
 <!-- check-deploy: caddyfile -->
 ```
+{
+    servers {
+        protocols h1 h2
+    }
+}
+
 game.example.org {
     root * /var/www/quake2
     encode zstd gzip
@@ -165,6 +177,12 @@ With a certificate from your CA (the `ssl_certificate` lines), the same things:
 <!-- check-deploy: nginx-site -->
 ```nginx
 server {
+    listen 80;
+    server_name game.example.org;
+    return 301 https://$host$request_uri;
+}
+
+server {
     listen 443 ssl;
     server_name game.example.org;
     ssl_certificate     /etc/ssl/game.example.org/fullchain.pem;
@@ -172,7 +190,7 @@ server {
     root /var/www/quake2;
 
     gzip on;
-    gzip_types text/javascript text/css application/wasm;
+    gzip_types text/javascript application/javascript text/css application/wasm;
     add_header Cache-Control "no-cache" always;
     location = /q2-314-demo-x86.exe { add_header Cache-Control "public, max-age=86400" always; }
 
@@ -187,7 +205,8 @@ server {
 }
 ```
 
-nginx's `mime.types` has `application/wasm wasm;` from version 1.19; if yours has not, add that line. Any other
+Do not add `listen 443 quic` (HTTP/3) to this server if the relay serves WebTransport on the same address: both want
+UDP 443. nginx's `mime.types` has `application/wasm wasm;` from version 1.19; if yours has not, add that line. Any other
 server (Apache, a CDN, an object store with a CDN in front) does the same job; the relay is the only part that
 needs a proxy. Apache needs `ProxyPass /vnet http://127.0.0.1:8080/vnet upgrade=websocket` (2.4.47 or later) and
 `AddType application/wasm .wasm`.
@@ -232,12 +251,18 @@ scripts/build-relay.sh --out build/relay/vnet-relay
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -C ext/vnet/relay -trimpath -o "$PWD/build/relay/vnet-relay-linux-amd64" ./cmd/vnet-relay   # for another machine
 ```
 
-Install it and give it its own user, then check that it runs (it prints one `LISTEN ...` line with the ports it
-bound; Ctrl+C stops it):
+Install it and give it its own user (these two commands change the system and are **not run by the test**):
 
 ```bash
 sudo install -m 755 build/relay/vnet-relay /usr/local/bin/vnet-relay
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin vnet-relay
+```
+
+Then check that it runs (it prints one `LISTEN ...` line with the ports it bound; Ctrl+C stops it; the test runs this
+line, from the build directory, for three seconds):
+
+<!-- check-deploy: relay-trial -->
+```bash
 vnet-relay -udp 127.0.0.1:0 -http 127.0.0.1:0
 ```
 
@@ -262,17 +287,37 @@ ExecStart=/usr/local/bin/vnet-relay \
     -v
 Restart=on-failure
 NoNewPrivileges=yes
+CapabilityBoundingSet=
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+
+# Port 443 for -wt needs, in addition (see WebTransport below):
+#   CapabilityBoundingSet=CAP_NET_BIND_SERVICE    (replacing the empty line above)
+#   AmbientCapabilities=CAP_NET_BIND_SERVICE
 
 [Install]
 WantedBy=multi-user.target
 ```
 
 ```bash
-sudo systemctl daemon-reload && sudo systemctl enable --now vnet-relay
+sudo systemctl daemon-reload && sudo systemctl enable --now vnet-relay      # not run by the test
 ```
+
+The relay needs no capability, no files and no devices (it only reads its certificate files for `-wt`, and logs to
+standard output, which systemd takes), so the unit gives it nothing: no capabilities, a read-only file system,
+only IPv4 and IPv6 sockets and the ordinary system calls. The test cannot run systemd (see the end): it checks that
+the unit has these lines and runs the relay with the unit's flags by hand. If the relay does not start under the
+unit, `journalctl -u vnet-relay` says why; remove the `System*`/`Restrict*` lines one at a time to find which one
+your system objects to (an old systemd may not know a name, and ignores it with a warning).
 
 What the flags do:
 
@@ -292,7 +337,7 @@ What the flags do:
 `-origins HOST[,HOST...]` lists the page hosts allowed to open a connection. The relay compares each WebSocket
 (and WebTransport) request's `Origin` header with the list, **exactly, as `host` or `host:port`, ignoring case and the
 scheme**, and answers anything else with `403 Forbidden`. A site on a non-standard port needs the port
-(`-origins game.example.org:8443`); several sites are a comma-separated list. The default, `*`, allows every page.
+(`-origins game.example.org:8443`); several sites are a comma-separated list **without spaces** (the relay splits on commas and does not trim, so a space becomes part of the host). The default, `*`, allows every page.
 
 What that does and does not give you, because the relay's own documentation is honest about it too:
 
@@ -315,16 +360,33 @@ otherwise; the game works with either (one lost packet does not hold up the ones
 is better on a lossy link). It needs a real TLS certificate for the relay's host name that the relay itself reads, and UDP
 443 (or another port) reachable. Start without it, add it when the rest works.
 
+**UDP 443 has one owner per address.** The game takes the WebTransport address from the `wss://` URL in `config.js`
+(same host, same port number, see below), and the page's host name usually has the web server on it, which today
+serves HTTP/3 on UDP 443 too. Choose one of these, or the relay will not start ("address already in use") and the unit
+restarts it forever:
+
+1. **The web server does not do HTTP/3 on that address.** Caddy: the global `servers { protocols h1 h2 }` block of the
+   Caddyfile above. nginx: no `listen 443 quic` (the guide's server block has none). Then the relay takes UDP 443.
+2. **The relay has its own address.** Give the machine a second IP, or run the relay on another machine, bind
+   `-wt` to that address (`-wt 203.0.113.7:443`), publish a second host name for it (`relay.example.org`) and put
+   `relay: 'wss://relay.example.org/vnet'` in `config.js`; the web server (or a second one) must then serve `/vnet` for
+   that host name too, so the page's WebSocket works. The web server may keep HTTP/3 for the page.
+3. **Another port.** `-wt :4433` is taken from the port in the `wss://` URL, so this needs the WebSocket on that port
+   number as well: only for a relay with its own host name (option 2), not for a shared one.
+
 - Give the relay `-wt :443 -wt-cert /etc/vnet-relay/certs/fullchain.pem -wt-key /etc/vnet-relay/certs/privkey.pem`.
   The game takes the WebTransport address from the `wss://` URL in `config.js`: the same host, port and path with
   `https://` (`wss://game.example.org/vnet` gives `https://game.example.org/vnet`, UDP 443), so the relay's `-wt` port is
-  the number in that URL. Binding a port below 1024 needs `AmbientCapabilities=CAP_NET_BIND_SERVICE` in the unit
-  (and `CapabilityBoundingSet=CAP_NET_BIND_SERVICE`). The relay re-reads the certificate files when they change
+  the number in that URL. Binding a port below 1024 needs, in the unit, `AmbientCapabilities=CAP_NET_BIND_SERVICE` and
+  `CapabilityBoundingSet=CAP_NET_BIND_SERVICE` instead of the empty `CapabilityBoundingSet=`; with a port of 1024 or more
+  leave the unit as it is. The relay re-reads the certificate files when they change
   (checked at most once a minute), so a renewal needs no restart. It does not do ACME itself.
 - The relay runs as its own user and cannot read your CA client's private directory: give it a copy that a renewal
   hook refreshes (for certbot, a script in `/etc/letsencrypt/renewal-hooks/deploy/` that `install`s `fullchain.pem`
   and `privkey.pem` into `/etc/vnet-relay/certs`, owned by group `vnet-relay`, key mode 640). With Caddy the
-  certificates are in Caddy's data directory; copy them the same way. The same name as the page's keeps one
+  certificates are in Caddy's data directory and Caddy has no hook: a systemd timer, or a `.path` unit watching the
+  certificate file, must run the same copy after a renewal (about every 60 days), or the relay's copy expires and
+  WebTransport stops working (the WebSocket does not use it; the relay logs the failure). Not tried here. The same name as the page's keeps one
   certificate for both.
 - QUIC wants bigger UDP buffers: `sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000` (in a file
   `/etc/sysctl.d/90-vnet-relay.conf`). It works without, with less headroom.
@@ -355,6 +417,8 @@ scripts/build-native.sh          # release/quake2, release/q2ded, release/baseq2
 scripts/fetch-test-data.sh       # the demo, as testdata/ (or point -datadir at a Quake II install)
 ```
 
+The first line joins a room, the second hosts one (the test runs only the first):
+
 <!-- check-deploy: desktop-join -->
 ```bash
 release/quake2 -datadir testdata +set net_relay_udp game.example.org:7777 +connect room:CODE                # join a room
@@ -363,9 +427,10 @@ release/quake2 -datadir testdata +set net_relay_udp game.example.org:7777 +set m
 
 `net_relay_udp` is `HOST:PORT` (not a URL), saved in `config.cfg` once set. `connect room:CODE` joins (a native game
 needs `room:` before the code; browsers take the bare code). A dedicated server is `release/q2ded` with the same
-`+set` arguments. Players need the same game data (the demo can only play demo maps), and **the same build**: an
-online game between a page and a native game works for builds of one source commit; the host refuses another
-protocol version. After you redeploy, tell native players which commit the site runs (`MANIFEST.txt` in the site
+`+set` arguments. Players need the same game data (the demo can only play demo maps), and **the same build**: the
+protocol version is fixed (34), so a client of another commit is not refused by version, but a page and a native game
+only play each other reliably when built from one source commit (game code, network messages and data checks
+can differ). After you redeploy, tell native players which commit the site runs (`MANIFEST.txt` in the site
 directory says it).
 
 `doc/browser-port/playing-online.md` explains hosting, joining, what the messages mean and what a host may send.
@@ -416,8 +481,9 @@ Then play, as your visitors do:
 2. **Join.** Open the invite link on another machine (or a private window), type a name and click join: the game
    starts in the running game and both panels say "Players: 2 of 4".
 3. **A native player** joins with the code (section 5): the panels say "Players: 3 of 4".
-4. **The transport.** In each browser's console (F12) the game prints `vnet: transport relay-wt` (WebTransport) or
-   `relay-ws` (the WebSocket, which works as well); a native game prints `relay-udp`.
+4. **The transport.** In each browser's console (F12) the game prints "Room made: connected to the relay by relay-wt." for the host
+   (WebTransport) or `relay-ws` (the WebSocket, which works as well), and "Room CODE: connected to the relay by
+   relay-ws." for a joiner; a native game says `relay-udp`.
 
 ## 7. Game data
 
@@ -479,7 +545,8 @@ ports replaced):
   game data, the checksums, `sha256sum -c`, reproducibility), unpacks it as the guide does and verifies it;
 - serves the unpacked directory with `python3 -m http.server`, no test server and no `testdata/` mount, and
   runs the `config.js` edit on the deployed copy;
-- builds the relay with the guide's line, runs the relay with the unit's flags (`-origins` the page's host and
+- builds the relay with the guide's line (into its scratch directory), runs the guide's trial line for three seconds,
+  checks that the unit has its hardening lines, runs the relay with the unit's flags (`-origins` the page's host and
   port, the web server's address in `-trust-forwarded-for` mode), runs the `curl` checks against the relay's WebSocket
   (`101` for the page's origin, `403` for another);
 - opens the page in Chromium under a host name that is not loopback (mapped to 127.0.0.1 with Chromium's
@@ -490,6 +557,8 @@ ports replaced):
 
 Not checked, and the reason: a real domain and a real certificate (so Caddy's and nginx's configurations and
 automatic TLS, `wss://`, WebTransport with a certificate from a CA, QUIC through a real network, a browser other than
-Chromium), systemd itself (the unit's flags are run by hand; no `systemd-analyze` here), a reverse proxy's
+Chromium), systemd itself (the unit's flags are run by hand and its lines are only checked as text; the sandbox
+options are untried, as are `systemctl`, `install`/`useradd` of section 4 and the `scp` line), the native host command
+line (only the join line runs), a reverse proxy's
 forwarding of `X-Forwarded-For`, and a native player on another machine. Their blocks follow the relay's own README and the
 relay's flags as `vnet-relay -h` lists them; run the [Check it](#6-check-it) steps on your own set-up.

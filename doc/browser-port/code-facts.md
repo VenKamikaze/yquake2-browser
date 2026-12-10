@@ -79,9 +79,9 @@ Reassembly: 32 slots per socket keyed by (source, id), 1 s expiry, duplicates ig
 
 | Name | Natively | In the browser |
 |---|---|---|
-| `net_relay_udp` | `host:port` of the relay's UDP address; `CVAR_ARCHIVE` | read-only, always empty |
-| `net_relay` | WebSocket URL (not used natively) | read-only display of the page's relay |
-| `net_relay_wt` | WebTransport URL (browser only) | read-only display |
+| `net_relay_udp` | `host:port` of the relay's UDP address; `CVAR_ARCHIVE`; a server hosts a room with `maxclients` above 1 (a dedicated server also with 1) | read-only, always empty |
+| `net_relay` | used as the UDP `host:port` when `net_relay_udp` is empty and the value has no `://` (`net_vnet.c`, `NETV_RelayName`) | read-only display of the page's relay |
+| `net_relay_wt` | WebTransport URL (browser only) | read-only; empty with a `config.js` relay (vnet derives the WebTransport URL from the `wss://` one), set only by test-mode `relay_wt=` |
 | `net_relay_certhash` | development certificate hash (browser) | read-only display |
 | `net_room` | read-only: the room code while a room is ready | the same |
 

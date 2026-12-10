@@ -337,16 +337,21 @@ relay; nothing in the game contains a relay address.
 * **net_relay_udp**: The relay's UDP address for the native game, as
   `host:port` (not a URL), for example `relay.example.org:7777`. It is
   saved in the configuration. With it set, a server with more than one
-  client slot hosts a room and `connect room:CODE` joins one. Under
+  client slot (a dedicated server also with `maxclients 1`) hosts a room and `connect room:CODE` joins one. Under
   Emscripten (the browser) it is read-only and always empty.
 
-* **net_relay**: The relay's WebSocket URL. Used by the browser build only,
-  where it is a read-only display of what the page's `config.js` names;
-  the game takes the relay from the page's environment and no command,
-  command line or configuration file can change it.
+* **net_relay**: The relay's WebSocket URL. In the browser build it is a
+  read-only display of what the page's `config.js` names; the game takes
+  the relay from the page's environment and no command, command line or
+  configuration file can change it. Natively it is only used when
+  `net_relay_udp` is empty and the value has no `://`: it is then taken as
+  the relay's UDP `host:port`, like `net_relay_udp`.
 
 * **net_relay_wt**: The relay's WebTransport URL (browser build only,
-  read-only there; the page derives it from a `wss://` relay).
+  read-only there). With a relay in `config.js` it stays empty: vnet
+  derives the WebTransport address from the `wss://` URL itself, the page
+  does not set it. It is only filled by the test-mode `relay_wt=`
+  parameter of a page on loopback.
 
 * **net_relay_certhash**: SHA-256 of a development relay's WebTransport
   certificate (browser build only, read-only there, for local tests

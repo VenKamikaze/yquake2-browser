@@ -93,7 +93,7 @@ async function main() {
     check(st === 'ready', 'the host page reaches "ready" (the demo is downloaded, checked and kept)', st);
     check(await host.ev(() => typeof window.q2Test) === 'undefined', '?test=1 on a deployed page: no test hooks (window.q2Test is not there)');
     check(host.consoleText.some((t) => /\?test=1 is ignored/.test(t)), 'the console says once that ?test=1 is ignored', host.consoleText.join(' | ').slice(0, 200));
-    check(await host.ev(() => document.getElementById('start').hidden === false || document.getElementById('hostbtn') !== null), 'the page shows its start screen (args=+map demo1 did not start a game)');
+    check(await host.ev(() => { const b = document.getElementById('hostbtn'); return !!b && !b.disabled && b.getClientRects().length > 0; }), 'the page shows a visible, enabled Host button (args=+map demo1 did not start a game)');
     check((await host.state()) !== 'running', 'no game is running before the player asks (args= ignored)');
     const paths = host.requests.map((u) => u.pathname);
     check(paths.includes('/q2-314-demo-x86.exe'), 'the page downloaded the demo archive from the site', paths.join(' '));
@@ -130,8 +130,11 @@ async function main() {
     if (NATIVE_ARGS && fs.existsSync(N.QUAKE2) && spawnSync('which', ['xvfb-run']).status === 0) {
       const args = NATIVE_ARGS.map((a) => a.replace('@CODE@', code));
       native = N.startNativeClient('nativey', { udp: RELAY_UDP }, args.concat(['+set', 'name', 'nativey']));
-      check(!!(await panelWith(host, ['hosty', 'joiny', 'nativey'], 4, 90000)), 'the guide\'s native command joins: the host panel lists three players', JSON.stringify(await host.panel()));
-      check(!!(await waitFor(async () => /nativey entered the game/.test(await host.out()), 60000)), 'the host\'s game says nativey entered the game');
+      const listed = await panelWith(host, ['hosty', 'joiny', 'nativey'], 4, 90000);
+      check(!!listed, 'the guide\'s native command joins: the host panel lists three players', JSON.stringify(await host.panel()));
+      const entered = await waitFor(async () => /nativey entered the game/.test(await host.out()), 60000);
+      check(!!entered, 'the host\'s game says nativey entered the game');
+      if (!listed || !entered) { console.log('  native client output (last 2000 characters):\n' + native.text.slice(-2000)); }
       await native.close();
     } else {
       console.log('  note: no native client or no xvfb-run here: the native join is not run');

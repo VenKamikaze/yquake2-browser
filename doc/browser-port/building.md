@@ -133,7 +133,7 @@ UDP port 27910 free and run one at a time.
 | web-mods | `node tests/web/mods.js` | custom game modules: upload rules, the consent dialog, the engine's gate, hosting a mod | 1 min |
 | web-lobby | `node tests/web/lobby.js [scenario]` | host and join from the page and the game, invite links, failures in plain words | 4 min |
 | web-netplay | `node tests/web/netplay.js [scenario]` | browser and native players through a relay, hidden and frozen tabs (`NETPLAY_SABOTAGE`), with WebTransport | 12 min |
-| deploy | `tests/deploy/check-deploy.sh` | **`deploy.md` followed end to end** with the packaged site (below) | 2 min |
+| deploy | `tests/deploy/check-deploy.sh` | **`deploy.md` followed end to end** with the packaged site (below) | 1 to 3 min |
 
 `scripts/test-all.sh --list` prints the steps. `WASM_DIR=DIR` runs the web tests on another build.
 

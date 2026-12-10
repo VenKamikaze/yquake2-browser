@@ -5,7 +5,7 @@
 # ones this test runs (each fenced block after a "<!-- check-deploy: NAME -->" marker is taken from the guide by
 # tests/deploy/block.py; only the placeholders, the ports and "sudo" are replaced).
 #
-#   tests/deploy/check-deploy.sh            # everything (about 2 minutes)
+#   tests/deploy/check-deploy.sh            # everything (2 to 3 minutes)
 #   tests/deploy/check-deploy.sh --keep     # keep the work directory (printed at the end)
 #
 # What it does: packs the release (scripts/package-release.sh --with-demo, the demo archive taken from testdata/
@@ -39,7 +39,7 @@ need build-web/release/quake2.wasm "scripts/build-wasm.sh"
 need testdata/q2-314-demo-x86.exe "scripts/fetch-test-data.sh"
 command -v go >/dev/null || { echo "check-deploy.sh: go not found" >&2; exit 2; }
 command -v python3 >/dev/null && command -v node >/dev/null && command -v curl >/dev/null || { echo "check-deploy.sh: python3, node and curl are needed" >&2; exit 2; }
-for n in package unpack local-trial config relay-build relay-unit curl-checks desktop-join caddyfile nginx-site; do
+for n in package unpack local-trial config relay-build relay-trial relay-unit curl-checks desktop-join caddyfile nginx-site; do
 	blk "$n" > /dev/null || { echo "check-deploy.sh: the guide has no block '$n'" >&2; exit 2; }
 done
 
@@ -59,7 +59,7 @@ free_tcp() { python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",
 
 # ---- 1. package ----------------------------------------------------------------------------------------------------
 t_note "package"
-pkg_out="$(DEMO_EXE="$root/testdata/q2-314-demo-x86.exe" run_block package 2> "$work/package.err")"
+pkg_out="$(DEMO_EXE="$root/testdata/q2-314-demo-x86.exe" run_block package "s#scripts/package-release\.sh#& --out $work/dist#" 2> "$work/package.err")"
 pkg_rc=$?
 t_check "the guide's package command succeeds" test "$pkg_rc" -eq 0
 tarball="$(printf '%s\n' "$pkg_out" | tail -1)"
@@ -81,7 +81,7 @@ t_check "the demo archive in the package is the unmodified one" bash -c 'tar -xz
 
 # ---- 2. unpack ----------------------------------------------------------------------------------------------------
 t_note "unpack"
-( cd "$work" && run_block unpack "s#/var/www/quake2#$site#g" "s#sudo ##g" "s#yquake2-browser-VERSION\.tar\.gz#$tarball#g" ) > "$work/unpack.out" 2>&1
+( cd "$work" && run_block unpack "s#/var/www/quake2#$site#g" "s#sudo ##g" "s#/tmp/yquake2-browser-VERSION\.tar\.gz#$tarball#g" ) > "$work/unpack.out" 2>&1
 t_check "the guide's unpack commands succeed and sha256sum -c accepts every file" test $? -eq 0
 t_check "the site directory has the page, the engine, the game and the demo" test -f "$site/index.html" -a -f "$site/quake2.wasm" -a -f "$site/baseq2/game.wasm" -a -f "$site/q2-314-demo-x86.exe"
 t_check "the template config.js names no relay and testMode is false" bash -c "grep -Eq \"^ *relay: ''\" \"\$1\" && grep -Eq 'testMode: *false' \"\$1\"" _ "$site/config.js"
@@ -98,15 +98,18 @@ t_check "the plain static server serves the site" curl -sf -o /dev/null "http://
 
 # ---- 4. the relay, with the flags of the guide's unit ----------------------------------------------------------------
 t_note "relay"
-run_block relay-build > "$work/relay-build.out" 2>&1
+run_block relay-build 's#\$PWD/build/relay/#'"$work"'/relay/#g' 's#--out build/relay/#--out '"$work"'/relay/#' > "$work/relay-build.out" 2>&1
 t_check "the guide's relay build lines succeed" test $? -eq 0
-t_check "the cross-compiled relay is a Linux executable" bash -c 'head -c 4 "$1" | grep -q ELF' _ "$root/build/relay/vnet-relay-linux-amd64"
+t_check "the cross-compiled relay is a Linux executable" bash -c 'head -c 4 "$1" | grep -q ELF' _ "$work/relay/vnet-relay-linux-amd64"
+run_block relay-trial "s#^vnet-relay #timeout 3 $work/relay/vnet-relay #" > "$work/relay-trial.out" 2>&1
+t_check "the guide's trial line starts the relay: it prints a LISTEN line and runs until stopped (timeout, status 124)" bash -c 'grep -q "^LISTEN " "$1"' _ "$work/relay-trial.out"
 unit="$(blk relay-unit)"
 execline="$(printf '%s\n' "$unit" | sed -n '/^ExecStart=/,/[^\\]$/p' | sed 's/\\$//' | tr '\n' ' ' | sed 's/^ExecStart=//')"
 t_check "the unit runs the relay with -origins, not *, and its HTTP and stats listeners on 127.0.0.1" \
 	bash -c 'grep -Eq -- "-origins [A-Za-z]" <<<"$1" && ! grep -Eq -- "-origins \*" <<<"$1" && grep -Eq -- "-http 127\.0\.0\.1:" <<<"$1" && grep -Eq -- "-stats 127\.0\.0\.1:" <<<"$1"' _ "$execline"
 t_check "the unit runs as its own user, with Restart= and NoNewPrivileges=" bash -c 'grep -q "^User=vnet-relay" <<<"$1" && grep -q "^Restart=" <<<"$1" && grep -q "^NoNewPrivileges=yes" <<<"$1"' _ "$unit"
-cmd="$(printf '%s\n' "$execline" | sed -e "s#/usr/local/bin/vnet-relay#$relay_bin#" -e 's#-udp :7777#-udp 127.0.0.1:0#' -e 's#-http 127\.0\.0\.1:8080#-http 127.0.0.1:0#' \
+t_check "the unit has the hardening lines (no capabilities, private devices, kernel protection, address families, syscall filter)" bash -c 'for k in "CapabilityBoundingSet=$" PrivateDevices=yes ProtectKernelTunables=yes ProtectKernelModules=yes ProtectControlGroups=yes "RestrictAddressFamilies=AF_INET AF_INET6$" LockPersonality=yes SystemCallFilter=@system-service; do grep -q "^$k" <<<"$1" || { echo "missing $k"; exit 1; }; done' _ "$unit"
+cmd="$(printf '%s\n' "$execline" | sed -e "s#/usr/local/bin/vnet-relay#$work/relay/vnet-relay#" -e 's#-udp :7777#-udp 127.0.0.1:0#' -e 's#-http 127\.0\.0\.1:8080#-http 127.0.0.1:0#' \
 	-e 's#-stats 127\.0\.0\.1:8081#-stats 127.0.0.1:0#' -e "s#-origins game\.example\.org#-origins game.example.org:$site_port#")"
 t_check "the guide's relay command line (with the test's ports and the page's origin) is what runs" bash -c '[ "$(grep -o "127.0.0.1:0" <<<"$1" | wc -l)" = 3 ] && grep -q -- "-origins game.example.org:$2" <<<"$1"' _ "$cmd" "$site_port"
 bash -c "exec $cmd" > "$work/relay.log" 2>&1 &
@@ -126,7 +129,9 @@ run_block config "s#/var/www/quake2#$site#g" "s#sudo ##g" "s#wss://game\.example
 t_check "the guide's config.js edit succeeds" test $? -eq 0
 t_check "the served copy now names the relay" grep -q "^ *relay: 'ws://game.example.org:$relay_http/vnet'," "$site/config.js"
 t_check "testMode is still false in the served copy" grep -Eq 'testMode: *false' "$site/config.js"
-t_check "the edit is idempotent: a second run changes nothing" bash -c 'cp "$1" "$1.before"; sed -i "s#^\( *\)relay: .*,#&#" "$1"; cmp -s "$1" "$1.before"' _ "$site/config.js"
+cp "$site/config.js" "$site/config.js.before"
+run_block config "s#/var/www/quake2#$site#g" "s#sudo ##g" "s#wss://game\.example\.org/vnet#ws://game.example.org:$relay_http/vnet#g" > "$work/config2.out" 2>&1
+t_check "the guide's config.js edit run a second time succeeds and changes nothing (idempotent)" bash -c 'cmp -s "$1" "$1.before"' _ "$site/config.js"
 t_check "the repository's template is untouched (relay: '')" grep -Eq "^ *relay: ''" "$root/web/config.js"
 
 # ---- 6. the guide's checks ----------------------------------------------------------------------------------------------

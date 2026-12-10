@@ -18,7 +18,7 @@ try {
 } catch (e) {
   throw new Error('Playwright is not installed: run `npm ci` in ' + repo + ' (package.json pins ' + want + '). ' + e.message);
 }
-if (!process.env.PW_ANY_VERSION) {
+if (process.env.PW_ANY_VERSION !== '1') {
   let have = '?';
   try { have = require('playwright/package.json').version; } catch (e) { /* exports map: try the resolved path */
     try { have = JSON.parse(fs.readFileSync(path.join(path.dirname(require.resolve('playwright')), 'package.json'), 'utf8')).version; } catch (e2) { /* unknown */ }

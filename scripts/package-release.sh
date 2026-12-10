@@ -20,10 +20,10 @@
 #                                                      the deployed copy is edited (deploy.md, section 3)
 #   quake2.js quake2.wasm                              the engine
 #   baseq2/game.wasm  [ctf|xatrix|rogue]/game.wasm     the game modules (only the ones the build has)
-#   LICENSE  MANIFEST.txt  SHA256SUMS                  the licence, what this is and the checksum of every file
+#   LICENSE LICENSE.vnet MANIFEST.txt SHA256SUMS       the licences (this software, vnet), what this is, every checksum
 #   q2-314-demo-x86.exe  license.txt                   only with --with-demo / --demo-exe
 #
-# Game data is never in it, except the unmodified demo archive on request (id Software's demo licence allows free
+# The page files are a fixed list: another file in web/ stops the script. Game data is never in it, except the unmodified demo archive on request (id Software's demo licence allows free
 # electronic redistribution that way, with the licence attached). The package is reproducible: files sorted, owner
 # root, every time stamp SOURCE_DATE_EPOCH (default: the time of the git commit; 1 outside git), no gzip name or time,
 # so the same build gives the same bytes. VERSION defaults to the output of `git describe --tags --always`, with
@@ -60,7 +60,7 @@ if git -C "$root" rev-parse --git-dir >/dev/null 2>&1; then
 	commit="$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)"
 	if [ -z "$version" ]; then
 		version="$(git -C "$root" describe --tags --always 2>/dev/null || echo "${commit:0:12}")"
-		git -C "$root" diff --quiet HEAD -- 2>/dev/null || version="$version-dirty"
+		[ -z "$(git -C "$root" status --porcelain 2>/dev/null)" ] || version="$version-dirty"
 	fi
 fi
 version="${version:-unknown}"
@@ -76,15 +76,30 @@ trap 'rm -rf "$stage"' EXIT
 site="$stage/$name"
 mkdir -p "$site"
 
-# the page: every file of web/ (scripts/build-wasm.sh copies the same ones)
-for f in "$root"/web/*; do
-	[ -f "$f" ] || continue
-	install -m 644 "$f" "$site/$(basename "$f")"
+# The page: exactly these files of web/ and nothing else. Anything else in web/ (another file, a directory, a symlink)
+# stops the script: it would otherwise be copied to a public site.
+page_files="index.html page.css page.js lobby.js data.js dataui.js gamedata.js mods.js ticker.js config.js"
+for f in "$root"/web/* "$root"/web/.[!.]*; do
+	[ -e "$f" ] || [ -L "$f" ] || continue
+	b="$(basename "$f")"
+	case " $page_files " in *" $b "*) ;; *) die "web/$b is not a page file (the list is in this script): refusing to pack it" ;; esac
+	[ -f "$f" ] && [ ! -L "$f" ] || die "web/$b is a symlink or not a plain file: refusing to pack it"
 done
-for f in index.html page.js config.js; do [ -f "$site/$f" ] || die "web/$f is missing"; done
-# the template must not name a relay: a deployment sets its own (deploy.md)
-grep -Eq "^[[:space:]]*relay:[[:space:]]*''" "$site/config.js" || die "web/config.js must ship with relay: '' (no relay is ever built in)"
-grep -Eq "testMode:[[:space:]]*false" "$site/config.js" || die "web/config.js must ship with testMode: false"
+for f in $page_files; do
+	[ -f "$root/web/$f" ] || die "web/$f is missing"
+	install -m 644 "$root/web/$f" "$site/$f"
+done
+# The template must not name a relay: a deployment sets its own (deploy.md). The file is run, not grepped: a line
+# appended to it counts.
+command -v node >/dev/null || die "node is needed to check web/config.js"
+node -e '
+const vm = require("vm"), fs = require("fs");
+const win = {};
+vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), { window: win }, { timeout: 2000 });
+const c = win.Q2_CONFIG;
+if (!c || c.relay !== "") { console.error("web/config.js must ship with relay: \x27\x27 (no relay is ever built in); it sets " + JSON.stringify(c && c.relay)); process.exit(1); }
+if (c.testMode !== false) { console.error("web/config.js must ship with testMode: false; it sets " + JSON.stringify(c.testMode)); process.exit(1); }
+' "$site/config.js" || exit 1
 
 # the build's copies of the page files must be the ones in web/ (a stale build would pack old script code)
 for f in "$site"/*; do
@@ -100,15 +115,24 @@ for d in baseq2 ctf xatrix rogue; do
 	fi
 done
 install -m 644 "$root/LICENSE" "$site/LICENSE"
+if [ -f "$root/ext/vnet/LICENSE" ]; then install -m 644 "$root/ext/vnet/LICENSE" "$site/LICENSE.vnet"; else die "ext/vnet/LICENSE not found: git submodule update --init"; fi
 
 if [ "$with_demo" = 1 ]; then
 	"$root/scripts/fetch-demo-for-deploy.sh" "${demo_args[@]}" "$site" >&2
 	chmod 644 "$site"/q2-314-demo-x86.exe "$site"/license.txt
 fi
 
-# no game data may slip in by any other way
-bad="$(find "$site" -type f \( -iname '*.pak' -o -iname '*.pkz' -o -iname '*.pk3' -o -iname '*.wad' -o -iname '*.bsp' \) -print)"
-[ -z "$bad" ] || die "game data in the package: $bad"
+# No game data may slip in by any other way: by name, by content (a PACK, ZIP or DOS executable header, whatever the
+# file is called), or as a link. Only the demo archive that fetch-demo-for-deploy.sh has just checked is let through.
+bad="$(find "$site" \( -type l -o \( -type f \( -iname '*.pak' -o -iname '*.pkz' -o -iname '*.pk3' -o -iname '*.wad' -o -iname '*.bsp' \) \) \) -print)"
+[ -z "$bad" ] || die "game data (or a link) in the package: $bad"
+while IFS= read -r f; do
+	[ "$with_demo" = 1 ] && [ "${f#"$site"/}" = q2-314-demo-x86.exe ] && continue
+	case "$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')" in
+		5041434b*|504b0304*|504b0506*|4d5a*) die "${f#"$site"/} has the header of a pak, a zip or a DOS/Windows executable: refusing to pack it" ;;
+	esac
+
+done < <(find "$site" -type f | LC_ALL=C sort)
 
 # checksums, then the manifest (which is listed in SHA256SUMS too: it holds no checksum of itself)
 {

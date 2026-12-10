@@ -41,7 +41,7 @@ git clone --recurse-submodules <this repository> && cd yquake2-browser
 scripts/setup-emsdk.sh && scripts/build-wasm.sh      # the browser build into build-web/release/
 scripts/fetch-test-data.sh                           # the demo data, into testdata/
 scripts/serve-wasm.sh                                # http://127.0.0.1:8000/
-scripts/test-all.sh --skip-slow                      # the tests, without the ones of ten minutes and more
+scripts/test-all.sh --skip-slow                      # the tests, without the two slowest browser ones (web-lobby and web-netplay)
 scripts/package-release.sh --with-demo               # a tarball of the static site (deploy.md)
 ```
 
