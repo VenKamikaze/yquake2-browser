@@ -2310,6 +2310,26 @@ sequential is safer.
 
 ---
 
+### C11. Game data from a link (`?data=URL`; the user's decision)
+
+- **Decision (user):** URL parameter, repeatable, zip or single files, LAN-restricted by the host's web server. The
+  user hosts a private copy on their LAN and serves their registered files from the same web server; Apache limits that
+  path to the LAN. The page link makes the visitor's browser fetch them.
+- **As built:** `web/data.js` `loadLinks` (and `resolveLink`), called from `web/page.js` after the demo (or the `files=`
+  hook's files) and before the kept files are written into the game's data directory; `web/dataui.js` `links()` shows
+  progress and the notice. Same origin only (resolved against the page; `fetch` with `credentials: 'same-origin'` and
+  `redirect: 'error'`, then `response.url` is checked again), http(s) only, at most 16 values, each file and the sum
+  under the upload's cap (2 GB). The bytes go through `collect` and `addFiles` (zip-bomb limits, pak checks, placement,
+  the C8b consent for a mod's `game.wasm`), source `'link'`; the id-pak rules are untouched. Every value is checked
+  before anything is fetched and nothing is stored unless every file arrived. A record `meta 'links'` (size, ETag,
+  Last-Modified, stored paths per address) lets a reload make only a HEAD; any mismatch or a missing file fetches again.
+  "Forget my game data" reloads without `data=`. Not done: `data=URL=PATH` (a `=` can be part of a URL's query, so it is
+  ambiguous; a zip with folders places files already), and no confirmation dialog (the link is the visitor's own page
+  and same-origin is the guard; a mod's code keeps its C8b question).
+- **Restricting the path is the host's job** (`data-hosting.md`, "A private copy with your own registered files": Apache
+  `<Location>` with `Require ip`, nginx `allow`/`deny`). Registered data must never be served publicly.
+- **Tests:** `tests/web/datalink.js` (`scripts/test-all.sh` step `web-datalink`).
+
 ## 4. Testing resources and conventions
 
 - **Demo data is downloadable here** (HTTP 200, MD5 matches; the

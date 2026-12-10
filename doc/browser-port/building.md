@@ -229,6 +229,7 @@ UDP port 27910 free and run one at a time.
 | web-missing-import | `tests/web/missing-import.sh` | a game module needing an unexported function is refused with its name (builds a variant) | 2 min |
 | web-gamedata-table | `node tests/web/gamedata-table.js` | `web/gamedata.js`, `web/config.js` and the fetch script agree on sizes and hashes | 1 s |
 | web-data | `node tests/web/data.js [scenario]` | the demo download, checks, cache, upload of retail-like files, errors in plain words | 1 min |
+| web-datalink | `node tests/web/datalink.js [scenario]` | `?data=URL` links: same site only, no redirects, placement like an upload, no refetch on reload, errors in words, consent for a mod's code | 2 min |
 | web-persist | `node tests/web/persist.js` | saved settings and games survive a reload (`PERSIST_SABOTAGE=nosync`) | 2 min |
 | web-keys | `node tests/web/keys.js` | keys and the pointer (`KEYS_SABOTAGE=nokeys\|noescape`) | 20 s |
 | web-point320 | `node tests/web/point320.js` | the 3.20 point release dropped on the page: whole-file check, only the allowed paks kept | 30 s |

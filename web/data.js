@@ -20,8 +20,8 @@
 //
 // The cache is an IndexedDB database of its own, "yq2-data" (not the game's home folder, which is IDBFS): store "files",
 // one record per file, key = its path below the data directory (baseq2/pak0.pak): { key, bytes (ArrayBuffer), size,
-// sha256 (of pak files and mods' game.wasm), source: 'demo' | 'upload' | 'point320', storedAt }; store "meta": { key: 'demo',
-// value: the signature of the demo archive the files came from }.
+// sha256 (of pak files and mods' game.wasm), source: 'demo' | 'upload' | 'link' | 'point320', storedAt }; store "meta": { key: 'demo',
+// value: the signature of the demo archive the files came from }, and key 'links': { absolute url: { size, etag, modified, paths } } for ?data= links.
 //
 // A mod's own program code (C8b): <mod>/game.wasm is kept only for a mod's folder (never baseq2, ctf, xatrix or rogue,
 // whose modules are this site's), with a folder name the game can use ([a-z0-9_], at most 32), if it is a WebAssembly
@@ -413,26 +413,39 @@
 
   // ---- The demo --------------------------------------------------------------------------------------------
 
+  // The body of a response, with progress. limit (optional): more bytes than that is refused ('toobig') as soon as it is
+  // known, from content-length or while it arrives.
+  function readBody(resp, progress, what, limit) {
+    var total = +resp.headers.get('content-length') || 0;
+    if (limit && total > limit) { throw DataError('toobig', what + ' is ' + mb(total) + ', more than this page takes (' + mb(limit) + ').'); }
+    if (!resp.body || !resp.body.getReader) {
+      return resp.arrayBuffer().then(function (b) {
+        if (limit && b.byteLength > limit) { throw DataError('toobig', what + ' is ' + mb(b.byteLength) + ', more than this page takes (' + mb(limit) + ').'); }
+        return new Uint8Array(b);
+      });
+    }
+    var reader = resp.body.getReader(), chunks = [], got = 0;
+    function pump() {
+      return reader.read().then(function (r) {
+        if (r.done) { return; }
+        chunks.push(r.value); got += r.value.length;
+        if (limit && got > limit) { reader.cancel().catch(noop); throw DataError('toobig', what + ' is more than this page takes (' + mb(limit) + ').'); }
+        progress({ phase: 'download', done: got, total: total, text: what + ': ' + mb(got) + (total ? ' of ' + mb(total) : '') });
+        return pump();
+      });
+    }
+    return pump().then(function () {
+      if (total && got !== total) { throw DataError('truncated', what + ' stopped arriving: ' + fmt(got) + ' of ' + fmt(total) + ' bytes came. Check the connection and try again.'); }
+      var out = new Uint8Array(got), at = 0;
+      chunks.forEach(function (c) { out.set(c, at); at += c.length; });
+      return out;
+    });
+  }
+
   function fetchBytes(url, progress, what) {
     return fetch(url, { cache: 'no-store' }).then(function (resp) {
       if (!resp.ok) { throw DataError('http', what + ' could not be downloaded: ' + url + ' answered ' + resp.status + (resp.statusText ? ' ' + resp.statusText : '') + '.', { status: resp.status }); }
-      var total = +resp.headers.get('content-length') || 0;
-      if (!resp.body || !resp.body.getReader) { return resp.arrayBuffer().then(function (b) { return new Uint8Array(b); }); }
-      var reader = resp.body.getReader(), chunks = [], got = 0;
-      function pump() {
-        return reader.read().then(function (r) {
-          if (r.done) { return; }
-          chunks.push(r.value); got += r.value.length;
-          progress({ phase: 'download', done: got, total: total, text: what + ': ' + mb(got) + (total ? ' of ' + mb(total) : '') });
-          return pump();
-        });
-      }
-      return pump().then(function () {
-        if (total && got !== total) { throw DataError('truncated', what + ' stopped arriving: ' + fmt(got) + ' of ' + fmt(total) + ' bytes came. Check the connection and try again.'); }
-        var out = new Uint8Array(got), at = 0;
-        chunks.forEach(function (c) { out.set(c, at); at += c.length; });
-        return out;
-      });
+      return readBody(resp, progress, what);
     }, function (e) {
       if (e && e.name === 'DataError') { throw e; }
       throw DataError('network', what + ' could not be downloaded (' + describe(e) + '). Check the connection and try again.');
@@ -777,8 +790,9 @@
 
   // Stores what in items is Quake II data. Resolves { stored: [{ path, size, what }], skipped (count), problems: [text] } or
   // rejects with a DataError (nothing stored for nopak0 / wrongfile / toobig).
-  function addFiles(items, hooks, progress) {
+  function addFiles(items, hooks, progress, source) {
     progress = progress || noop;
+    source = source || 'upload';
     var plan = [], skipped = 0, skippedNames = [], problems = [];
     var pickHasGameDir = items.some(function (it) { return hasGameDir(it.rel); });
     var modDirs = modDirsOf(items);
@@ -835,7 +849,7 @@
                   // never replace what is kept (the demo, an earlier pick) without the player asking
                   return getRecord(path, hooks).then(function (have) {
                     if (have && have.source !== 'demo') {
-                      problems.push(base + ' was not kept: baseq2/pak0.pak is already stored (from ' + (have.source === 'point320' ? 'the 3.20 files' : 'your files') +
+                      problems.push(base + ' was not kept: baseq2/pak0.pak is already stored (from ' + (have.source === 'point320' ? 'the 3.20 files' : have.source === 'link' ? 'a link' : 'your files') +
                         ') and this one is not a pak0.pak the page knows. Use "Forget my game data" first if you want to replace it.');
                       return false;
                     }
@@ -856,7 +870,7 @@
             if (!ok) { return; }
             // lower case names: the game's data directory is case-sensitive, and installs differ in case
             path = path.replace(/^\/+/, '').toLowerCase();
-            return putRecord(path, bytes, 'upload', hooks, hex ? { sha256: hex } : null).then(function () {
+            return putRecord(path, bytes, source, hooks, hex ? { sha256: hex } : null).then(function () {
               stored.push({ path: path, size: bytes.length, what: kind });
             }, function (e) {
               return storageError(e, 'these files (' + base + ' needs ' + mb(bytes.length) + ')').then(function (err) { err.stored = stored.slice(); throw err; });
@@ -926,6 +940,134 @@
 
   // ---- Into the game's data directory -------------------------------------------------------------------------
 
+  // ---- Files named by the page's address (?data=URL, repeatable) ---------------------------------------------
+
+  // Each data= value is a zip (or pk3) or one file (a .pak) on THIS site only. Nothing here reaches another site: the
+  // value is resolved against the page, its origin must be the page's, the request sends cookies to this origin only and
+  // follows no redirect, and the answer's own address is checked again. What arrives goes through addFiles like the
+  // player's own pick (zip-bomb limits, pak checks, placement, a mod's code asks before it runs) and is kept as source
+  // 'link'. The engine's id-pak rules are untouched: these files are never sent to relay players.
+  var MAX_LINKS = 16;
+
+  // value -> { url (absolute), name, shown } or throws a DataError('refused').
+  function resolveLink(value, base) {
+    var raw = String(value).trim(), shown = '"' + (raw.length > 80 ? raw.slice(0, 77) + '...' : raw) + '"';
+    var u;
+    if (!raw) { throw DataError('refused', 'A data= link in the page address is empty.'); }
+    try { u = new URL(raw, base); } catch (e) { throw DataError('refused', 'The data= link ' + shown + ' is not a web address.'); }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+      throw DataError('refused', 'The data= link ' + shown + ' was refused: only http and https addresses are used.');
+    }
+    if (u.origin !== new URL(base).origin) {
+      throw DataError('refused', 'The data= link ' + shown + ' was refused because it points to another site (' + u.host + '). This page only fetches game files from the site it came from.');
+    }
+    if (u.username || u.password) { throw DataError('refused', 'The data= link ' + shown + ' was refused: it has a user name or password in it.'); }
+    var name = '';
+    try { name = decodeURIComponent(u.pathname.split('/').pop() || ''); } catch (e) { name = ''; }
+    if (!name || !/^[^\/\\\0]+$/.test(name)) { throw DataError('refused', 'The data= link ' + shown + ' has no file name in it (it should end in a .zip, .pk3 or .pak file name).'); }
+    u.hash = '';
+    return { url: u.href, name: name, shown: shown };
+  }
+
+  function linkProblem(status, shown) {
+    if (status === 404 || status === 410) { return 'The data= link ' + shown + ' was not found (' + status + '). Check the address.'; }
+    if (status === 401 || status === 403) { return 'The data= link ' + shown + ' was refused by the web server (' + status + '). The server may only allow some computers (for example the local network) to fetch it.'; }
+    return 'The data= link ' + shown + ' could not be fetched: the server answered ' + status + '.';
+  }
+
+  // One GET, same-origin checks included. Resolves { bytes, size, etag, modified } or rejects with a DataError.
+  function fetchLink(r, base, progress, limit) {
+    return fetch(r.url, { credentials: 'same-origin', redirect: 'error', cache: 'no-store' }).then(function (resp) {
+      if (resp.url && new URL(resp.url).origin !== new URL(base).origin) {
+        if (resp.body && resp.body.cancel) { resp.body.cancel().catch(noop); }
+        throw DataError('refused', 'The data= link ' + r.shown + ' was refused: the answer came from another site.');
+      }
+      if (!resp.ok) { throw DataError('http', linkProblem(resp.status, r.shown), { status: resp.status }); }
+      return readBody(resp, progress, r.name, limit).then(function (bytes) {
+        return { bytes: bytes, size: bytes.length, etag: resp.headers.get('etag') || '', modified: resp.headers.get('last-modified') || '' };
+      });
+    }, function (e) {
+      if (e && e.name === 'DataError') { throw e; }
+      throw DataError('network', 'The data= link ' + r.shown + ' could not be fetched. The server may be unreachable or may only allow some computers, or the address redirects (redirects are not followed). Check the address and the network.');
+    }).catch(function (e) {
+      if (e && e.name === 'DataError') {
+        if (e.kind === 'truncated' || e.kind === 'toobig') { e.message = 'The data= link ' + r.shown + ': ' + e.message; }
+        throw e;
+      }
+      throw DataError('network', 'The data= link ' + r.shown + ' stopped arriving (' + describe(e) + '). Check the network and try again.');
+    });
+  }
+
+  // A HEAD: { size, etag, modified }, or null when there is no answer to compare.
+  function headLink(r, base) {
+    return fetch(r.url, { method: 'HEAD', credentials: 'same-origin', redirect: 'error', cache: 'no-store' }).then(function (resp) {
+      if (!resp.ok || (resp.url && new URL(resp.url).origin !== new URL(base).origin)) { return null; }
+      return { size: +resp.headers.get('content-length') || 0, etag: resp.headers.get('etag') || '', modified: resp.headers.get('last-modified') || '' };
+    }, function () { return null; });
+  }
+
+  // Whether what was installed from this address is still all there and is the same file on the server (some validator
+  // must be there on both sides and agree).
+  function linkCurrent(rec, files, head) {
+    if (!rec || !head || !rec.paths || !rec.paths.length) { return false; }
+    var have = {};
+    files.forEach(function (f) { have[f.path] = true; });
+    if (!rec.paths.every(function (p) { return have[p]; })) { return false; }
+    var compared = false;
+    if (head.size && rec.size) { if (head.size !== rec.size) { return false; } compared = true; }
+    if (head.etag && rec.etag) { if (head.etag !== rec.etag) { return false; } compared = true; }
+    if (head.modified && rec.modified) { if (head.modified !== rec.modified) { return false; } compared = true; }
+    return compared;
+  }
+
+  // values: the data= values of the page address; base: the page's address. Resolves { stored: [{ path, size, what }],
+  // fromCache, skipped, problems: [text] } or rejects with a DataError. Every value is checked before anything is
+  // fetched, and nothing is stored unless every file arrived: the page's data does not change by half.
+  function loadLinks(values, base, hooks, progress) {
+    progress = progress || noop;
+    base = base || String(window.location.href);
+    if (values.length > MAX_LINKS) { return Promise.reject(DataError('refused', 'The page address has ' + values.length + ' data= links; at most ' + MAX_LINKS + ' are used.')); }
+    var rs, seen = {};
+    try { rs = values.map(function (v) { return resolveLink(v, base); }); } catch (e) { return Promise.reject(e); }
+    rs = rs.filter(function (r) { if (seen[r.url]) { return false; } seen[r.url] = true; return true; });   // twice is once
+    return Promise.all([getMeta('links', hooks), list(hooks)]).then(function (m) {
+      var meta = (m[0] && m[0].value) || {}, files = m[1];
+      return Promise.all(rs.map(function (r) {
+        return own(meta, r.url) ? headLink(r, base).then(function (head) { return linkCurrent(meta[r.url], files, head); }) : false;
+      })).then(function (cur) {
+        if (cur.every(Boolean)) {
+          var seenPath = {}, stored = [];
+          rs.forEach(function (r) { meta[r.url].paths.forEach(function (p) { if (!seenPath[p]) { seenPath[p] = 1; stored.push({ path: p, size: 0, what: 'already installed' }); } }); });
+          return { stored: stored, fromCache: true, skipped: 0, problems: [] };
+        }
+        var got = [], sum = 0;
+        return rs.reduce(function (p, r, i) {
+          return p.then(function () {
+            progress({ phase: 'download', text: 'Fetching ' + r.name + ' (' + (i + 1) + ' of ' + rs.length + ')...' });
+            return fetchLink(r, base, progress, MAX_UNPACKED - sum).then(function (g) { sum += g.size; got.push({ r: r, g: g }); });
+          });
+        }, Promise.resolve()).then(function () {
+          var exe = got.filter(function (x) { return /\.exe$/i.test(x.r.name); })[0];
+          if (exe) { throw DataError('wrongfile', 'The data= link ' + exe.r.shown + ' is a program, not a zip or pak file.'); }
+          return collect(got.map(function (x) { return new File([x.g.bytes], x.r.name); }), hooks, []);
+        }).then(function (c) {
+          return addFiles(c.items, hooks, progress, 'link');
+        }).then(function (res) {
+          // each address's size and validators, and every path this call stored (a path forgotten later makes it stale)
+          var paths = res.stored.map(function (s) { return s.path; });
+          got.forEach(function (x) { meta[x.r.url] = { size: x.g.size, etag: x.g.etag, modified: x.g.modified, paths: paths }; });
+          return putMeta('links', meta, hooks).then(function () { return { stored: res.stored, fromCache: false, skipped: res.skipped, problems: res.problems }; });
+        });
+      });
+    }).catch(function (e) {
+      // what addFiles and the zip reader say is about "these files": here it is about a link
+      if (e && e.name === 'DataError' && !/^The data= link|^A data= link|^The page address/.test(e.message) && e.kind !== 'quota' && e.kind !== 'storage') {
+        e.message = 'The files from the data= link are not usable. ' + e.message;
+      }
+      throw e;
+    });
+  }
+
   // Writes every kept file into FS below dataDir, one at a time (skipping what an earlier call already wrote and that has
   // not changed since). mkdirs(path) makes the folders. Resolves the list of what is kept.
   var written = {};
@@ -956,7 +1098,7 @@
   }
 
   window.Q2Data = {
-    loadDemo: loadDemo, addDemo: fromArchive, addFiles: addFiles, addPoint320: addPoint320, collect: collect, filesOfDrop: filesOfDrop,
+    loadDemo: loadDemo, loadLinks: loadLinks, resolveLink: resolveLink, MAX_LINKS: MAX_LINKS, addDemo: fromArchive, addFiles: addFiles, addPoint320: addPoint320, collect: collect, filesOfDrop: filesOfDrop,
     install: install, list: list, forgetAll: forgetAll, removeDir: removeDir, checkModule: checkModule, MAX_MODULE: MAX_MODULE, MOD_DIR: MOD_DIR, askPersistent: askPersistent, getRecord: getRecord,
     sha256: sha256, sha256js: sha256js, md5: md5, known: known, gameByContent: gameByContent, crc32: crc32, inspectPak: inspectPak, targetFor: targetFor, mb: mb, fmt: fmt,
     zip: { entries: zipEntries, extract: extract }, isVolatile: function () { return volatileStore; }, DataError: DataError, describe: describe,

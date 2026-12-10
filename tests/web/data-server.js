@@ -9,7 +9,9 @@
 //   s.base, s.close()
 //
 // truncate: the connection dies half way through (content-length promised more); short: a whole, shorter body (a cut-off
-// file that arrived as if complete); flip: the same size with one byte changed; 404; slow: 1 MB steps, 25 ms apart.
+// file that arrived as if complete); flip: the same size with one byte changed; 404; slow: 1 MB steps, 25 ms apart;
+// 'status:403' (any code): that answer with a short text; 'redirect:URL': a 302 to URL. s.reqs: 'METHOD /path' of every
+// request; s.gets(url) counts the GETs of one path (a HEAD is not one).
 'use strict';
 const http = require('http');
 const fs = require('fs');
@@ -27,10 +29,11 @@ async function dataServer(opts) {
     routes['/license.txt'] = fs.readFileSync(path.join(t.root, 'testdata', 'license.txt'));
   }
   if (opts.config !== undefined) { routes['/config.js'] = Buffer.from(opts.config); }
-  const mode = {}, log = [];
+  const mode = {}, log = [], reqs = [];
   const server = http.createServer((req, res) => {
     const url = decodeURIComponent(req.url.split('?')[0]);
     log.push(url);
+    reqs.push(req.method + ' ' + url);
     let body = routes[url];
     if (!body) {
       const file = path.join(t.BUILD, path.normalize(url === '/' ? '/index.html' : url));
@@ -42,6 +45,8 @@ async function dataServer(opts) {
       res.writeHead(404); res.end('not found'); return;
     }
     const m = mode[url];
+    if (typeof m === 'string' && m.startsWith('status:')) { res.writeHead(+m.slice(7), { 'Content-Type': 'text/plain' }); res.end('no'); return; }
+    if (typeof m === 'string' && m.startsWith('redirect:')) { res.writeHead(302, { Location: m.slice(9) }); res.end(); return; }
     const type = TYPES[path.extname(url)] || 'application/octet-stream';
     if (m === '404') { res.writeHead(404); res.end('gone'); return; }
     if (m === 'short') { body = body.subarray(0, Math.floor(body.length * 0.6)); }
@@ -65,10 +70,11 @@ async function dataServer(opts) {
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   return {
-    server, mode, log, routes,
+    server, mode, log, reqs, routes,
     base: `http://127.0.0.1:${server.address().port}/index.html`,
     count: (u) => log.filter((x) => x === u).length,
-    close: () => new Promise((r) => server.close(r)),
+    gets: (u) => reqs.filter((x) => x === 'GET ' + u).length,
+    close: () => new Promise((r) => { server.close(r); if (server.closeAllConnections) { server.closeAllConnections(); } }),
   };
 }
 module.exports = { dataServer, DEMO };

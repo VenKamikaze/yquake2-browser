@@ -54,7 +54,7 @@
 
   // ---- What is kept ------------------------------------------------------------------------------------------
 
-  var SOURCES = { demo: 'the demo', upload: 'your files', point320: 'the 3.20 point release' };
+  var SOURCES = { demo: 'the demo', upload: 'your files', link: 'a link to this site', point320: 'the 3.20 point release' };
   function known(path, size) {
     var paks = window.Q2_PAKS || [];
     for (var i = 0; i < paks.length; i++) { if (paks[i].path === path && paks[i].size === size) { return paks[i].game; } }
@@ -297,7 +297,15 @@
       say('Removing the game data kept in this browser...');
       // the mods go with the rest, and so does every permission to run a mod's code
       if (window.Q2Mods) { Q2Mods.forgetAll(); }
-      D.forgetAll(cfg.hooks).then(function () { window.q2Data.forgotten = true; location.reload(); }, function (e) { fail(e); setBusy(false); });
+      D.forgetAll(cfg.hooks).then(function () {
+        window.q2Data.forgotten = true;
+        // a link in the address would put the files straight back: forgetting means forgetting
+        try {
+          var u = new URL(location.href);
+          if (u.searchParams.has('data')) { u.searchParams.delete('data'); history.replaceState(null, '', u.pathname + u.search + u.hash); }
+        } catch (e) { /* the reload then keeps the address */ }
+        location.reload();
+      }, function (e) { fail(e); setBusy(false); });
     });
     $('licensebtn').addEventListener('click', showLicense);
   }
@@ -324,7 +332,37 @@
     setText('point320facts', 'The file is ' + D.fmt(p.size) + ' bytes. The page checks it against its SHA-256 (' + p.sha256 + ') before it uses anything in it.');
   }
 
+  // The page address's data=URL links (web/data.js loadLinks: this site only), at page start, after the demo and before the
+  // kept files go into the game. Never rejects: resolves { text, error } for the page's status line; the panel says it too.
+  // also: a function for the page's own progress line.
+  function fromLinks(values, also) {
+    clearMessages();
+    setBusy(true);
+    var text = '', error = false;
+    return D.loadLinks(values, location.href, cfg.hooks, function (p) { progress(p); if (also) { also(p); } }).then(function (r) {
+      say('');
+      if (r.fromCache) {
+        text = 'The game files from the link in the page address are already installed.';
+      } else {
+        var names = r.stored.map(function (s) { return s.path; });
+        text = names.length ? 'Added ' + names.slice(0, 6).join(', ') + (names.length > 6 ? ' and ' + (names.length - 6) + ' more' : '') + ' from this site.' : 'Nothing was added from the link in the page address.';
+        if (r.skipped) { text += ' ' + r.skipped + ' other file' + (r.skipped === 1 ? ' was' : 's were') + ' left out (not game data).'; }
+        if (r.problems && r.problems.length) { text += ' Not used: ' + r.problems.join(' '); }
+      }
+      say(text);
+      window.q2Data.last = { ok: true, kind: 'link', text: text };
+    }, function (e) {
+      say('');
+      fail(e);
+      text = e && e.kind ? e.message : 'The link in the page address could not be used: ' + D.describe(e);
+      error = true;
+      $('datapanel').open = true;
+      // what was stored before a failure stays (a full disk)
+    }).then(function () { setBusy(false); return refresh(); }).then(function () { window.q2Data.seq++; return { text: text, error: error }; });
+  }
+
   window.Q2DataUI = {
+    links: fromLinks,
     init: function (c) { cfg = c; bind(); fillSources(); refresh(); },
     refresh: function () { fillSources(); return cfg ? refresh() : Promise.resolve(); },
     needData: function () { $('datapanel').open = true; },

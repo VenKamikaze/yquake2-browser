@@ -65,6 +65,7 @@ steps=(
 	"web-missing-import|browser|tests/web/missing-import.sh"
 	"web-gamedata-table|browser|node tests/web/gamedata-table.js"
 	"web-data|browser|node tests/web/data.js"
+	"web-datalink|browser|node tests/web/datalink.js"
 	"web-persist|browser|node tests/web/persist.js"
 	"web-keys|browser|node tests/web/keys.js"
 	"web-point320|browser|node tests/web/point320.js"

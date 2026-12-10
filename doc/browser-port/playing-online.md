@@ -125,6 +125,15 @@ too. A dedicated server on a port other than 27910 is joined with
 - **The same version.** A host of another protocol version refuses the
   joiner. Use the same release of the page and the native game.
 
+## Game data from a link (private copies)
+
+A page that a household hosts for itself can fetch the owner's registered game files from its own web server: the link
+carries `?data=URL` (repeatable; a zip, a pk3 or a single file such as a pak, on the same site as the page). The files
+are installed like an upload, kept in the browser, and are never sent to other players in a room (the rules in "Both
+players need the same game" apply to them as to any id pak). A mod's `game.wasm` in such a zip still asks before it
+runs. The link syntax, the same-site rule and how to restrict the files to a local network are in `data-hosting.md`
+("A private copy with your own registered files"). The link can be combined with `?join=CODE` and `?host`.
+
 ## Mods with their own program code
 
 Some mods bring their own game code: in the browser, a `game.wasm` built for

@@ -457,6 +457,15 @@
     return !d.demo && d.files && d.files.length ? d.files : null;
   }
 
+  // The data=URL links of the page address (repeatable; web/data.js loadLinks: this site only, installed like an upload).
+  // Resolves the text for the status line ('' when there are none), { text, error } as web/dataui.js gives it.
+  function linkStep() {
+    var values = params.getAll('data');
+    if (!values.length) { return Promise.resolve({ text: '', error: false }); }
+    showStatus('Fetching the game files named by the page address...');
+    return Q2DataUI.links(values, showProgress);
+  }
+
   // A path below the data directory: no '..', no empty parts.
   function dataPath(p) {
     var parts = String(p).split('/').filter(Boolean);
@@ -577,7 +586,10 @@
               FS.writeFile(dest, b);
             });
           });
-        }, Promise.resolve()).then(addonModules).then(function () { dataIsIn(''); });
+        }, Promise.resolve()).then(function () {
+          // data= links work beside the test hook's files too: the kept copy then also goes into the data directory
+          return params.getAll('data').length ? linkStep().then(function (l) { return installKept().then(function () { return l; }); }) : { text: '', error: false };
+        }).then(function (l) { return addonModules().then(function () { dataIsIn(l.text, l.error); }); });
       }
       var demo = CONFIG.data && CONFIG.data.demo;
       var problem = '';
@@ -587,10 +599,15 @@
         if (window.Q2DataUI) { Q2DataUI.demoFailed(e); }
         console.warn('the demo could not be loaded:', problem);
       }) : Promise.resolve();
-      return step.then(function () {
+      var linked = { text: '', error: false };
+      return step.then(function () { return linkStep(); }).then(function (l) {
+        linked = l;
         showStatus('Preparing the game data...');
         return installKept();
-      }).then(function () { dataIsIn(problem ? 'The demo could not be loaded: ' + problem : '', !!problem); });
+      }).then(function () {
+        var note = [problem ? 'The demo could not be loaded: ' + problem : '', linked.text].filter(Boolean).join('\n');
+        dataIsIn(note, !!problem || linked.error);
+      });
     });
   }
 
