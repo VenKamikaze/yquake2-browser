@@ -207,9 +207,131 @@ server {
 
 Do not add `listen 443 quic` (HTTP/3) to this server if the relay serves WebTransport on the same address: both want
 UDP 443. nginx's `mime.types` has `application/wasm wasm;` from version 1.19; if yours has not, add that line. Any other
-server (Apache, a CDN, an object store with a CDN in front) does the same job; the relay is the only part that
-needs a proxy. Apache needs `ProxyPass /vnet http://127.0.0.1:8080/vnet upgrade=websocket` (2.4.47 or later) and
-`AddType application/wasm .wasm`.
+server (a CDN, an object store with a CDN in front) does the same job; the relay is the only part that needs a proxy.
+Apache has its own section next.
+
+### Apache (Arch Linux)
+
+The same things with Apache 2.4.58 or later (the WebSocket proxying needs 2.4.47, `DeflateAlterETag` 2.4.58), written for
+Arch Linux: the `apache` package (`sudo pacman -S apache`), its configuration in `/etc/httpd/conf/`, the service
+`httpd`, and Let's Encrypt's `certbot` for the certificate. On Debian and Ubuntu the package is `apache2`, the
+configuration is in `/etc/apache2/` (a site file in `sites-available/`, enabled with `a2ensite`), the service is `apache2`,
+and the modules below are switched on with `a2enmod mime filter deflate headers rewrite proxy proxy_http ssl socache_shmcb`
+instead of the `LoadModule` lines (that is also where the test runs: see the end).
+
+**1. Modules.** In `/etc/httpd/conf/httpd.conf` make sure these are loaded (uncomment the lines; some are already,
+and `mod_authz_core` and `mod_dir` are in Arch's default file). `mod_proxy_wstunnel` is not needed: `upgrade=websocket` on
+`ProxyPass` does its job.
+
+<!-- check-deploy: apache-modules -->
+```apache
+LoadModule mime_module modules/mod_mime.so
+LoadModule filter_module modules/mod_filter.so
+LoadModule deflate_module modules/mod_deflate.so
+LoadModule headers_module modules/mod_headers.so
+LoadModule rewrite_module modules/mod_rewrite.so
+LoadModule proxy_module modules/mod_proxy.so
+LoadModule proxy_http_module modules/mod_proxy_http.so
+LoadModule ssl_module modules/mod_ssl.so
+LoadModule socache_shmcb_module modules/mod_socache_shmcb.so
+```
+
+Then add `Include conf/extra/quake2.conf` and `Include conf/extra/quake2-ssl.conf` at the end of `httpd.conf`. There
+are two files because the certificate has to be fetched while Apache already answers on port 80, and the HTTPS virtual host
+cannot start before the certificate exists. Give the site's directory (section 2) to the user Apache runs as, or at
+least make it readable (`http` on Arch, `www-data` on Debian; the default modes of the unpack step are enough).
+
+**2. The port-80 virtual host**, `/etc/httpd/conf/extra/quake2.conf`: the redirect to HTTPS, except for the CA's
+challenge files (if you have a `:80` virtual host already, put these three rewrite lines in it):
+
+<!-- check-deploy: apache-site -->
+```apache
+<VirtualHost *:80>
+    ServerName game.example.org
+    DocumentRoot "/var/www/quake2"
+    # Everything to HTTPS, except Let's Encrypt's challenge files. (The host name is written out:
+    # a request's own Host header must not decide where the redirect goes.)
+    RewriteEngine on
+    RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/
+    RewriteRule ^ https://game.example.org%{REQUEST_URI} [R=301,L]
+</VirtualHost>
+```
+
+Start Apache with that file alone: `sudo apachectl configtest && sudo systemctl enable --now httpd` (do not include
+`quake2-ssl.conf` yet).
+
+**3. The certificate.** For a host that the internet can reach on TCP 80, certbot's webroot method gets a Let's Encrypt
+certificate through the running Apache (`sudo pacman -S certbot`; with TCP 80 closed use certbot's DNS challenge):
+
+```bash
+sudo certbot certonly --webroot -w /var/www/quake2 -d game.example.org      # not run by the test
+sudo systemctl enable --now certbot-renew.timer      # the timer Arch's certbot package ships; `systemctl list-timers` shows it
+printf '#!/bin/sh\nsystemctl reload httpd\n' | sudo tee /etc/letsencrypt/renewal-hooks/deploy/httpd.sh && sudo chmod +x /etc/letsencrypt/renewal-hooks/deploy/httpd.sh
+```
+
+(`certbot --apache`, with the `certbot-apache` package, also works and writes its own HTTPS virtual host; then take
+the `<Directory>`, header and proxy lines of the next block into that one instead of including the file. The webroot
+method keeps the configuration exactly as shown here.) With the certificate in place, the relay's WebTransport can use the
+same files; see [WebTransport](#webtransport-optional).
+
+**4. The HTTPS virtual host**, `/etc/httpd/conf/extra/quake2-ssl.conf`, then `sudo apachectl configtest && sudo systemctl reload httpd`:
+
+<!-- check-deploy: apache-site-ssl -->
+```apache
+Listen 443
+# TLS session resumption, as Arch's conf/extra/httpd-ssl.conf sets it (leave it out if you include that file, and then
+# also leave out "Listen 443")
+SSLSessionCache "shmcb:/run/httpd/ssl_scache(512000)"
+
+<VirtualHost *:443>
+    ServerName game.example.org
+    DocumentRoot "/var/www/quake2"
+    SSLEngine on
+    SSLCertificateFile    /etc/letsencrypt/live/game.example.org/fullchain.pem
+    SSLCertificateKeyFile /etc/letsencrypt/live/game.example.org/privkey.pem
+
+    # Keep the ETag of a compressed answer as it is, so that a browser revalidating a file gets "304 Not Modified"
+    # instead of the whole file again (Apache 2.4.58 or later; allowed here, not in <Directory>).
+    DeflateAlterETag NoChange
+
+    <Directory "/var/www/quake2">
+        Require all granted
+        # No directory listings (a broader <Directory> of yours may turn them on).
+        Options -Indexes
+        AddType application/wasm .wasm
+        AddType text/javascript .js
+        AddType application/octet-stream .exe
+        AddOutputFilterByType DEFLATE text/html text/css text/javascript application/javascript application/wasm
+        # Revalidate on every load: the page, its scripts, the engine and the game modules are one build
+        # (unchanged files come back as 304). No Cross-Origin-Opener/Embedder-Policy: the build needs none.
+        Header set Cache-Control "no-cache"
+        <Files "q2-314-demo-x86.exe">
+            Header set Cache-Control "public, max-age=86400"
+        </Files>
+    </Directory>
+
+    # The relay's WebSocket endpoint. mod_proxy adds the client's address to X-Forwarded-For after whatever the
+    # client sent, and the relay (-trust-forwarded-for) reads the last entry, the one Apache wrote.
+    ProxyRequests off
+    ProxyPass        /vnet http://127.0.0.1:8080/vnet upgrade=websocket
+    ProxyPassReverse /vnet http://127.0.0.1:8080/vnet
+</VirtualHost>
+```
+
+Notes:
+
+- Every file but the demo archive is `no-cache`, the `.wasm` included: a long `max-age` on `quake2.wasm` lets a browser keep
+  an old engine next to a new `quake2.js` after an update, and the page then says "The game could not start".
+  (The `AddType` lines state the three types that matter instead of trusting the distribution's `mime.types`; the
+  demo archive is not compressed, it is deflated already.)
+- `curl --http1.1` in [Check it](#6-check-it) matters when your Apache also speaks HTTP/2 (`Protocols h2 http/1.1`):
+  a WebSocket upgrade is an HTTP/1.1 request, which browsers send for it.
+- **UDP 443 and WebTransport.** Apache 2.4 has no HTTP/3 and no QUIC module, and `mod_http2` is TCP only, so Apache
+  binds TCP 443 and nothing on UDP: the relay's `-wt :443` does not clash with it, unlike Caddy and nginx with
+  HTTP/3 (the test checks that no Apache process holds a UDP socket). Do not put an HTTP/3-capable proxy or CDN agent
+  on the same address.
+- The proxy lines are the only part the relay needs; for a relay on another machine put them in a virtual host of
+  that machine's name (`relay.example.org`) and set `relay: 'wss://relay.example.org/vnet'` in `config.js`.
 
 ## 3. `config.js`: the relay, the demo, test mode
 
@@ -537,8 +659,8 @@ uses one only when the player's own data for that game is there. Mods with their
 
 ## What was checked where
 
-`tests/deploy/check-deploy.sh` follows this guide in the development container (Linux, x86_64, no web server
-package installed, no systemd), taking the blocks marked `check-deploy` as written (the placeholders and the
+`tests/deploy/check-deploy.sh` follows this guide in the development container (Linux, x86_64, no Caddy or nginx
+installed, no systemd), taking the blocks marked `check-deploy` as written (the placeholders and the
 ports replaced):
 
 - `scripts/package-release.sh --with-demo` (with the demo archive from `testdata/`), checks the package (files, no
@@ -555,7 +677,28 @@ ports replaced):
   the room panel on both and that both players are in the game, and joins it from a native client with the guide's
   `release/quake2` command line when the native client and `xvfb-run` are available.
 
-Not checked, and the reason: a real domain and a real certificate (so Caddy's and nginx's configurations and
+`tests/deploy/check-deploy.sh --server apache` (the `deploy-apache` step of `scripts/test-all.sh`; it is skipped, not
+passed, where no Apache is installed) runs the [Apache](#apache-arch-linux) blocks for real, in the same container with
+Ubuntu's `apache2` 2.4.58, started unprivileged (as `nobody`, high ports on 127.0.0.1) from a small `httpd.conf` of its
+own in Arch's layout: a `ServerRoot` with `modules/` and `conf/extra/`, a broader `<Directory>` with `Indexes` on (as
+Arch's default has), a `mime.types` without `.wasm`, and the guide's module lines, taken as written. `quake2.conf` and
+`quake2-ssl.conf` are the guide's two blocks with only the ports, the paths, the certificate's directory and the relay's
+port replaced; the certificate is a self-signed one in Let's Encrypt's layout. It checks that `apachectl configtest`
+says "Syntax OK"; serves the package through Apache's HTTPS virtual host, with `config.js` set to `wss://` through
+Apache's `/vnet` proxy; runs the guide's `curl` checks through Apache (`101` for the page's origin, `403` for another);
+and checks the content types (`application/wasm`, `text/javascript`), gzip, `no-cache` on the page's files and
+`max-age=86400` on the demo archive, no `Cross-Origin-*` headers, no listing of a directory (`403`), the port-80
+redirect (`301` to the page's own host name whatever the `Host` header says, and the challenge path left alone), that
+no Apache process holds a UDP socket, and that the proxy accepts a request that carries its own `X-Forwarded-For`;
+then `deploy.js` hosts and joins from two Chromium pages through Apache (certificate errors ignored) and the native
+client joins. (By hand, once: Apache puts the client's address after whatever `X-Forwarded-For` the client sent, which
+is the entry the relay reads.) A broken copy of the Apache blocks fails it: without `upgrade=websocket` the `101` check,
+the hosting and the configuration check fail; without the `.wasm` `AddType` the content-type check fails; without
+`Options -Indexes` the listing check fails; with another `Cache-Control` the header checks fail.
+
+Not checked, and the reason: a real domain and a real certificate (so Caddy's and nginx's configurations, which no
+test runs (neither is installed), Apache's `SSLCertificateFile` against a real certificate, certbot (its commands, the
+renewal timer and hook), `pacman`, Arch's own package layout and default `httpd.conf` (the test's file only imitates it),
 automatic TLS, `wss://`, WebTransport with a certificate from a CA, QUIC through a real network, a browser other than
 Chromium), systemd itself (the unit's flags are run by hand and its lines are only checked as text; the sandbox
 options are untried, as are `systemctl`, `install`/`useradd` of section 4 and the `scp` line), the native host command

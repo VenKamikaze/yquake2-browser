@@ -5,7 +5,7 @@
 // server, no testdata mount). Chromium reaches the site under a host name that is not loopback
 // (--host-resolver-rules maps it to 127.0.0.1; no proxy: see launch below), so the page behaves as a public one: ?test=1 does nothing.
 //
-//   SITE=http://game.example.org:PORT/ NATIVE_ARGS='["+set", ...]' RELAY_UDP=127.0.0.1:PORT node tests/deploy/deploy.js
+//   [IGNORE_CERT=1] SITE=http://game.example.org:PORT/ NATIVE_ARGS='["+set", ...]' RELAY_UDP=127.0.0.1:PORT node tests/deploy/deploy.js
 //
 // Checks: the page loads with the files the package has and nothing else; the demo data downloads through the page and
 // is kept; ?test=1 (with args=, relay= and files=) changes nothing; one page hosts a game and shows its room code and
@@ -32,6 +32,7 @@ const NATIVE_ARGS = process.env.NATIVE_ARGS ? JSON.parse(process.env.NATIVE_ARGS
 if (!SITE) { console.error('SITE is not set (tests/deploy/check-deploy.sh does)'); process.exit(2); }
 const siteUrl = new URL(SITE);
 const HOSTNAME = siteUrl.hostname;
+const WS = siteUrl.protocol === 'https:' ? 'wss://' : 'ws://';   // an https site (Apache's TLS virtual host) is reached by wss
 const sleep = N.sleep;
 const waitFor = N.waitFor;
 
@@ -82,7 +83,9 @@ async function main() {
   // otherwise answer a WebSocket to the mapped host name (--no-proxy-server alone did not stop it).
   const env = {};
   for (const k of Object.keys(process.env)) { if (!/proxy/i.test(k)) { env[k] = process.env[k]; } }
-  const browser = await chromium.launch({ args: [`--host-resolver-rules=MAP ${HOSTNAME} 127.0.0.1`, '--no-proxy-server'], env });
+  const args = [`--host-resolver-rules=MAP ${HOSTNAME} 127.0.0.1`, '--no-proxy-server'];
+  if (process.env.IGNORE_CERT) { args.push('--ignore-certificate-errors'); }   // --server apache: the test's self-signed certificate
+  const browser = await chromium.launch({ args, env });
   const all = [];
   try {
     // ---- the host's page, opened with test hooks that must do nothing ----------------------------------------
@@ -111,7 +114,7 @@ async function main() {
     if (!code) { return; }
     const panel = await host.panel();
     check(panel.link === `${SITE}?join=${code}`, 'the invite link is the site\'s address with ?join=CODE', panel.link);
-    check(host.sockets.length >= 1 && host.sockets.every((u) => u.startsWith('ws://' + HOSTNAME + ':') && u.endsWith('/vnet')), 'the host\'s WebSocket is to the relay named in config.js', host.sockets.join(' '));
+    check(host.sockets.length >= 1 && host.sockets.every((u) => u.startsWith(WS + HOSTNAME + ':') && u.endsWith('/vnet')), 'the host\'s WebSocket is to the relay named in config.js', host.sockets.join(' '));
 
     // ---- join from the invite link -----------------------------------------------------------------------------
     const joiner = await openPage(browser, 'joiner', panel.link);
@@ -123,7 +126,7 @@ async function main() {
     check(!!(await panelWith(host, ['hosty', 'joiny'], 4, 60000)), 'the host\'s panel lists both players ("Players: 2 of 4", the start screen\'s default)', JSON.stringify(await host.panel()));
     check(!!(await panelWith(joiner, ['hosty', 'joiny'], 4, 30000)), 'the joiner\'s panel lists both players', JSON.stringify(await joiner.panel()));
     check(!!(await waitFor(async () => /joiny entered the game/.test(await host.out()), 30000)), 'the host\'s game says joiny entered the game');
-    check(joiner.sockets.length >= 1 && joiner.sockets.every((u) => u.startsWith('ws://' + HOSTNAME + ':') && u.endsWith('/vnet')), 'the joiner connected through the same relay only', joiner.sockets.join(' '));
+    check(joiner.sockets.length >= 1 && joiner.sockets.every((u) => u.startsWith(WS + HOSTNAME + ':') && u.endsWith('/vnet')), 'the joiner connected through the same relay only', joiner.sockets.join(' '));
 
     // ---- a native joiner, the guide's command line --------------------------------------------------------------
     let native = null;

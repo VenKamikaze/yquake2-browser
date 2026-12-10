@@ -134,6 +134,7 @@ UDP port 27910 free and run one at a time.
 | web-lobby | `node tests/web/lobby.js [scenario]` | host and join from the page and the game, invite links, failures in plain words | 4 min |
 | web-netplay | `node tests/web/netplay.js [scenario]` | browser and native players through a relay, hidden and frozen tabs (`NETPLAY_SABOTAGE`), with WebTransport | 12 min |
 | deploy | `tests/deploy/check-deploy.sh` | **`deploy.md` followed end to end** with the packaged site (below) | 1 to 3 min |
+| deploy-apache | `tests/deploy/check-deploy.sh --server apache` | the same, behind an unprivileged Apache running the guide's Apache blocks (TLS, `/vnet` proxy, headers); **skipped, not passed, without Apache** | 1 min |
 
 `scripts/test-all.sh --list` prints the steps. `WASM_DIR=DIR` runs the web tests on another build.
 
@@ -143,6 +144,13 @@ relay with the guide's unit flags, edits `config.js` in the served copy with the
 does nothing, the demo downloads, one page hosts, another joins by the invite link, and a native client joins with
 the guide's command line. The commands come from the guide itself (`tests/deploy/block.py` extracts the fenced blocks
 after `<!-- check-deploy: NAME -->` markers), so a change to the guide that breaks it fails the test.
+
+**The Apache variant** (`--server apache`, the `deploy-apache` step) needs `apache2` (`apt-get install apache2`) or `httpd`
+and `openssl`; without Apache it prints `SKIPPED ...` and exits 77, which `test-all.sh` lists as SKIP. It starts Apache
+as `nobody` in the foreground from a generated `httpd.conf` in Arch's layout, includes the guide's `apache-modules`,
+`apache-site` and `apache-site-ssl` blocks (only ports, paths and the relay's port replaced) with a self-signed
+certificate, and runs the same page checks through Apache's HTTPS and its `/vnet` proxy, plus header, redirect, listing
+and UDP checks. `DEPLOY_MD=FILE` runs a broken copy of the guide for the failure proofs.
 
 ## Warnings
 

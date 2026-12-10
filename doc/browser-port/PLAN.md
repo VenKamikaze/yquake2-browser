@@ -2165,7 +2165,7 @@ sequential is safer.
     or `MZ` (except the verified demo archive). `-dirty` comes from
     `git status --porcelain`.
   - **`scripts/test-all.sh`**: builds (incrementally) what the chosen steps
-    need, runs the 16 test steps, one process group each, prints one line per
+    need, runs the 17 test steps, one process group each, prints one line per
     step and a summary, exits 0 only if all passed, writes logs to
     `build/test-all/`, and fails on a leftover relay, server, client or
     browser process: only processes that carry this run's marker variable
@@ -2207,6 +2207,26 @@ sequential is safer.
     `test-all.sh` with a failing step exits 1, and with a step that leaves a
     `quake2` process behind reports "leftover" and fails; `package.json`
     pinning another Playwright makes the tests refuse to start.
+  - **Apache section** (added after the user, on Arch Linux, asked for one;
+    modelled on the Doom Legacy port's Arch/Apache guide): `deploy.md` has
+    "Apache (Arch Linux)": the `apache` package, `/etc/httpd/conf/`, the
+    module lines, a port-80 file (redirect, ACME path excepted) and an HTTPS
+    file (certbot webroot for the certificate; `upgrade=websocket` proxy,
+    `Options -Indexes`, `AddType` for wasm, js and exe, DEFLATE, `no-cache`,
+    no COOP/COEP), Debian/Ubuntu equivalents in a sentence, and the UDP 443
+    note (Apache 2.4 has no HTTP/3; the test shows no UDP socket in its
+    processes). `check-deploy.sh --server apache` / `test-all.sh` step
+    `deploy-apache` runs the three blocks for real in an unprivileged
+    Ubuntu `apache2` laid out like Arch (exit 77 and a SKIP, never a PASS,
+    without Apache); Apache's X-Forwarded-For appends, and the relay reads the
+    last entry, so the guide needs no `RequestHeader` line. Found by the
+    test: a `curl` run in the container needs `--noproxy '*'` (the agent's
+    proxy variables), the stock `mime.types` may or may not map `.exe`, so
+    the guide states `AddType` for it. Failure proofs: no
+    `upgrade=websocket` (101 check, hosting and the config check red), no
+    wasm `AddType`, no `Options -Indexes`, another `Cache-Control`: red each.
+    Not verified: certbot, Arch's actual package layout and default
+    `httpd.conf`, a real certificate, `systemctl`.
   - **Not verified.** A real domain and TLS certificate (Caddy's and nginx's
     configurations were not run: neither is installed here; WebTransport
     with a CA certificate), systemd (no `systemd-analyze`, the unit's flags

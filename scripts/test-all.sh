@@ -20,7 +20,8 @@
 # scripts/check-game-abi.sh on every built game module; net-relay, net-errors: tests/net/test-relay.sh and
 # test-relay-errors.sh (q2ded and q2probe through a local relay; UDP port 27910 must be free); web-NAME: node
 # tests/web/NAME.js (web-missing-import: tests/web/missing-import.sh); deploy: tests/deploy/check-deploy.sh (the
-# deployment guide, followed with the packaged site). The web and deploy steps need Playwright's Chromium (npm ci: the
+# deployment guide, followed with the packaged site); deploy-apache: the same with `--server apache`, the guide's Apache
+# blocks run for real by an unprivileged Apache (SKIP, not PASS, where no Apache is installed: exit status 77). The web and deploy steps need Playwright's Chromium (npm ci: the
 # version package.json pins; PLAYWRIGHT_BROWSERS_PATH, never `playwright install`), the build (scripts/build-wasm.sh)
 # and the demo data (scripts/fetch-test-data.sh); with EMSDK_DIR set the build step can set up and use an existing
 # Emscripten (scripts/setup-emsdk.sh).
@@ -68,6 +69,7 @@ steps=(
 	"web-lobby|browser slow|node tests/web/lobby.js"
 	"web-netplay|browser slow|node tests/web/netplay.js"
 	"deploy|browser|tests/deploy/check-deploy.sh"
+	"deploy-apache|browser|tests/deploy/check-deploy.sh --server apache"
 )
 
 abi_all() {	# every built game module against the ABI list
@@ -158,6 +160,9 @@ run_step() {	# NAME COMMAND...
 	if [ "$rc" = 0 ]; then
 		echo "PASS  ($((SECONDS - t0)) s)"
 		results+=("$name|PASS|$((SECONDS - t0))")
+	elif [ "$rc" = 77 ]; then	# the step says it could not run here (deploy-apache without Apache): a skip, never a pass
+		printf 'SKIP  (%s)\n' "$(grep -m1 '^SKIPPED' "$log" | cut -c1-150)"
+		results+=("$name|SKIP|0")
 	else
 		echo "FAIL  ($((SECONDS - t0)) s, status $rc, log $log)"
 		results+=("$name|FAIL|$((SECONDS - t0))")
@@ -213,7 +218,7 @@ if [ "$build" = 1 ]; then
 		[[ "$k" == *slow* && "$skip_slow" = 1 ]] && continue
 		[[ "$k" == browser* && "$skip_browser" = 1 ]] && continue
 		case "$n" in unit) ;; *) need_data=1 ;; esac
-		case "$n" in net-*|deploy|web-netplay) need_native=1 ;; esac
+		case "$n" in net-*|deploy*|web-netplay) need_native=1 ;; esac
 		[ "$n" = abi ] || [[ "$k" == browser* ]] && need_wasm=1
 		[[ "$k" == browser* ]] && need_browser=1
 	done
