@@ -16,7 +16,7 @@
 // engine, which a game module must not reach). The page is served with a config.js that names no demo (the player's
 // files only, so that what the page keeps is installed on every visit) and the test's relay. Environment: WASM_DIR.
 'use strict';
-const { chromium } = require('playwright');
+const { chromium } = require('../tools/playwright.js');
 const fs = require('fs');
 const path = require('path');
 const { serve } = require('../tools/serve.js');

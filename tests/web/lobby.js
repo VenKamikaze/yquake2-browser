@@ -18,7 +18,7 @@
 //
 // Each check was seen to fail with a throwaway edit that breaks what it guards (doc/browser-port/PLAN.md, C6 notes).
 'use strict';
-const { chromium } = require('playwright');
+const { chromium } = require('../tools/playwright.js');
 const fs = require('fs');
 const path = require('path');
 const { serve } = require('../tools/serve.js');

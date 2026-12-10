@@ -23,7 +23,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { chromium } = require('playwright');
+const { chromium } = require('../tools/playwright.js');
 const t = require('./lib.js');
 const S = require('./standins.js');
 const { dataServer } = require('./data-server.js');

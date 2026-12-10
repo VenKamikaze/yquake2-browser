@@ -40,7 +40,7 @@
 //   tickeronly wakeevery=0 only (the ticker stays): every check passes; what the wake adds shows in the numbers
 //              printed (passes a second, and the joiner's ping as the host's "status" gives it, visible and hidden)
 'use strict';
-const { chromium } = require('playwright');
+const { chromium } = require('../tools/playwright.js');
 const { spawn, spawnSync, execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');

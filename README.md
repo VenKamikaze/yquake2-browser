@@ -42,6 +42,21 @@ own repository:
 * [Yamagi Quake II Remaster](https://github.com/yquake2/yquake2remaster)
 
 
+## Browser port and online play (this fork)
+
+This fork also runs in a web browser (Emscripten, WebAssembly) and
+plays online through a vnet relay: a browser tab can host a game, other
+browsers and the native game join it with a six character room code. The
+native build has the same support (`net_relay_udp`), and plays with the
+browser players. Nothing is hardcoded: the site's `config.js` names the
+relay, the native game's `net_relay_udp` cvar names it, and both are empty
+by default. Start at [doc/browser-port/README.md](doc/browser-port/README.md):
+
+* [Building and testing](doc/browser-port/building.md)
+* [Deploying the site and the relay](doc/browser-port/deploy.md)
+* [Playing online](doc/browser-port/playing-online.md)
+
+
 ## Development
 
 Yamagi Quake II is a community driven project and lives from community

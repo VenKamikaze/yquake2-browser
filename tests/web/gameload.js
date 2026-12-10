@@ -9,7 +9,7 @@
  * (scripts/build-wasm.sh; --games limits the list). Each game module is
  * written to /<game>/game.wasm in the in-memory file system before main()
  * runs, as the browser loader does, and loaded with dlopen() by the test,
- * which calls GetGameAPI() and Init(). Needs Playwright (require('playwright'))
+ * which calls GetGameAPI() and Init(). Needs Playwright (require('../tools/playwright.js'))
  * for the browser part. Exits non-zero on failure.
  */
 
@@ -147,7 +147,7 @@ async function runBrowser(game) {
 	let playwright;
 
 	try {
-		playwright = require('playwright');
+		playwright = require('../tools/playwright.js');
 	} catch (e) {
 		console.log(`FAIL gameload (chromium): cannot load playwright: ${e.message}`);
 		return false;

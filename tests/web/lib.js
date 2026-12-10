@@ -3,7 +3,7 @@
 // Shared helpers for the browser tests (Playwright + Chromium; never run `playwright install`).
 // Adapted from doomlegacy-browser tests/web/lib.js (which follows jfsw-browser's, the user's own work).
 'use strict';
-const { chromium } = require('playwright');
+const { chromium } = require('../tools/playwright.js');
 const path = require('path');
 const fs = require('fs');
 const { serve } = require('../tools/serve.js');

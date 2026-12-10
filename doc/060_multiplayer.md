@@ -115,6 +115,34 @@ that server.
 
 
 
+## Rooms on a vnet relay
+
+Besides plain UDP, a server can host a *room* on a vnet relay and
+players join it by a six character code, from the native game and from
+a browser (the browser port, `doc/browser-port/`). The relay is a small
+server run by whoever offers the games; it forwards datagrams between
+the members of a room only. Set `net_relay_udp` (see
+`doc/040_cvarlist.md`) to the relay's `host:port`:
+
+```
+quake2 +set net_relay_udp relay.example.org:7777 +set maxclients 8 +set deathmatch 1 +map q2dm1
+q2ded  +set net_relay_udp relay.example.org:7777 +set maxclients 8 +set deathmatch 1 +map q2dm1
+quake2 +set net_relay_udp relay.example.org:7777 +connect room:K7M2QX
+```
+
+The server prints `Room code: K7M2QX`; players connect to `room:CODE`.
+The default room holds 8 members. Plain UDP on the `port` cvar keeps
+working alongside a room. A server never sends id Software's own paks
+(by checksum, or by their names in the id game directories), nor
+`video/` and `music/`, nor program code (`.wasm`, `.so`, `.dll`,
+`.dylib`) to a player in a room; what a server shares otherwise is the
+operator's responsibility. A server also queues the reliable data of a
+client that is still loading instead of dropping it (on every
+transport). `doc/browser-port/playing-online.md` explains playing,
+`doc/browser-port/deploy.md` running a relay.
+
+
+
 ## Map rotation
 
 Map rotations are configured through the `sv_maplist` CVar added with

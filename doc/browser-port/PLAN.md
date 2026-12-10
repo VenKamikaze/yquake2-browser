@@ -1,7 +1,6 @@
 # Browser port and vnet networking: work plan
 
-Status: C1 to C6 implemented (see their implementation notes); C7 onwards
-is plan, revision 2 (9 Dec 2026, after the user's answers; see section 0).
+Status: C1 to C9 implemented (see their implementation notes), revision 2 (9 Dec 2026, after the user's answers; see section 0).
 This file is the hand-off for the chunks below; each chunk is meant to be
 finished, reviewed and fixed in one session.
 
@@ -2134,6 +2133,67 @@ sequential is safer.
      the repo; `config.js` ships with `relay: ''`.
 - **Depends on:** C1–C8. **Risk:** low. **Tier:** standard — writing and
   scripting against finished behaviour.
+
+- **Implementation notes (C9, as built):**
+  - **Docs** (`doc/browser-port/`): `README.md` (what it is, the document
+    index, settled decisions), `building.md` (all builds, the Playwright
+    pin, every test with its command and time), `deploy.md`, `data-hosting.md`,
+    `code-facts.md`, `bugs.md`; `playing-online.md` links to the deploy guide;
+    the repository `README.md`, `doc/010_index.md`, `doc/040_cvarlist.md`
+    (the `net_relay*` cvars, `net_room`, `net_status`) and
+    `doc/060_multiplayer.md` (rooms) have the browser port and vnet sections.
+  - **`deploy.md`** is distribution-neutral (Caddy and nginx for TLS and the
+    `/vnet` proxy, a systemd unit for the relay, Python's `http.server` for a
+    local trial) instead of `DL`'s Arch/Apache guide, because only what a
+    container can run was checked. The relay's flags are the ones in
+    `ext/vnet/relay/cmd/vnet-relay/main.go`. The origin restriction is
+    described as it is in the relay's code: `-origins` compares the `Origin`
+    header's `host[:port]` exactly (a request with no `Origin` passes, and the
+    UDP port has none), so it keeps other sites' pages out and is not
+    authentication; the guide says so.
+  - **`scripts/package-release.sh`**: a reproducible tarball (GNU tar sorted,
+    owner 0, mtime `SOURCE_DATE_EPOCH` = the commit's time, `gzip -n`) of the
+    files of `web/`, `quake2.{js,wasm}`, every `*/game.wasm` the build has,
+    `LICENSE`, `MANIFEST.txt` and `SHA256SUMS`; `--with-demo` /
+    `--demo-exe FILE` add the unmodified demo archive and `license.txt`
+    through `scripts/fetch-demo-for-deploy.sh`. It refuses a stale build (a
+    page file that differs from `web/`), a `config.js` with a relay or with
+    `testMode` on, and any `.pak/.pkz/.pk3/.wad/.bsp` in the package.
+  - **`scripts/test-all.sh`**: builds (incrementally) what the chosen steps
+    need, runs the 16 test steps, one process group each, prints one line per
+    step and a summary, exits 0 only if all passed, writes logs to
+    `build/test-all/`, and fails on a leftover relay, server, client or
+    browser process. Options `--skip-slow` (web-lobby, web-netplay), `--skip-browser`,
+    `--no-build`, `--only REGEX`, `--fail-fast`, `--list`, `--verbose`. A full
+    run is about 22 minutes here.
+  - **`tests/deploy/`**: `check-deploy.sh` takes the fenced blocks marked
+    `<!-- check-deploy: NAME -->` out of `deploy.md` (`block.py`) and runs
+    them (placeholders, ports and `sudo` replaced), `deploy.js` is the
+    browser half. It found three things in the first drafts of the guide: `go
+    build -C` must be the first flag; the start screen's player limit defaults
+    to 4, not 8; and a proxy variable in the environment (`https_proxy`)
+    answers a WebSocket to a host name that `--host-resolver-rules` maps (the
+    test launches Chromium without proxy variables).
+  - **Playwright** is pinned in `package.json` (`playwright` 1.63.0, the
+    version installed here) with `package-lock.json` (`npm ci
+    --ignore-scripts`; `node_modules/` is git-ignored); the tests load it
+    through `tests/tools/playwright.js`, which refuses another version
+    (`PW_ANY_VERSION=1` skips the check).
+  - **Failure proofs** (broken in a copy, saw red, restored): the guide's
+    `config.js` `sed` not matching: 4 checks fail (no relay in the served
+    copy, no Host button); the guide's `-origins` naming another host: the
+    command-line check, the 101 check and the host's room fail; the package
+    script with its game-data refusal removed and a pak added: "the package
+    has no game data" fails; a relay or `testMode: true` in `web/config.js`,
+    a stale build copy and a `.pak` in `web/` are refused by the script;
+    `test-all.sh` with a failing step exits 1, and with a step that leaves a
+    `quake2` process behind reports "leftover" and fails; `package.json`
+    pinning another Playwright makes the tests refuse to start.
+  - **Not verified.** A real domain and TLS certificate (Caddy's and nginx's
+    configurations were not run: neither is installed here; WebTransport
+    with a CA certificate), systemd (no `systemd-analyze`, the unit's flags
+    are run by hand), a native player on another machine, browsers other
+    than Chromium.
 
 ---
 

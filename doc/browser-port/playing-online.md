@@ -5,6 +5,8 @@ the native game, and what each failure message means. A page offers online
 play only when its `web/config.js` names a relay (its `relay` entry); nothing
 in a link can set or change the relay.
 
+Running the relay and the site is `deploy.md`; the settings of a page are in `web/config.js`.
+
 Adapted from doomlegacy-browser doco/browser/playing-online.md.
 
 ## Hosting

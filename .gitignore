@@ -12,3 +12,6 @@
 
 # Test data from scripts/fetch-test-data.sh (Quake II demo). Never commit it.
 /testdata/
+
+# npm install of package.json (the tests' Playwright pin)
+/node_modules/

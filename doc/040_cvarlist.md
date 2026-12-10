@@ -327,6 +327,39 @@ it's `+set busywait 0` (setting the `busywait` cvar) and `-portable`
 * **nextserver**: Used for looping the introduction demos.
 
 
+## Relay networking (vnet)
+
+These come with the vnet relay support (see `doc/060_multiplayer.md`
+and `doc/browser-port/`). They are empty by default: without a relay the
+game opens no room and behaves as before. The `net_relay*` ones name a
+relay; nothing in the game contains a relay address.
+
+* **net_relay_udp**: The relay's UDP address for the native game, as
+  `host:port` (not a URL), for example `relay.example.org:7777`. It is
+  saved in the configuration. With it set, a server with more than one
+  client slot hosts a room and `connect room:CODE` joins one. Under
+  Emscripten (the browser) it is read-only and always empty.
+
+* **net_relay**: The relay's WebSocket URL. Used by the browser build only,
+  where it is a read-only display of what the page's `config.js` names;
+  the game takes the relay from the page's environment and no command,
+  command line or configuration file can change it.
+
+* **net_relay_wt**: The relay's WebTransport URL (browser build only,
+  read-only there; the page derives it from a `wss://` relay).
+
+* **net_relay_certhash**: SHA-256 of a development relay's WebTransport
+  certificate (browser build only, read-only there, for local tests
+  only).
+
+* **net_room**: Read-only. The room code (six letters and digits) while
+  the game is hosting a room that is ready, else empty.
+
+* **net_status** (a command, not a cvar): Prints the relay, the host and
+  client rooms, the last failure, the next retry and the counters of the
+  vnet driver.
+
+
 ## Audio
 
 * **al_device**: OpenAL device to use. In most cases there's no need to
