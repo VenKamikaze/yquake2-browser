@@ -99,6 +99,9 @@ from. Add one line to the `config.js` in the served folder, naming the folder yo
 dataLinks: ['/files/'],
 ```
 
+A prefix is an **absolute path from the site's root**, not a path relative to the page: for a page at
+`/quake2/index.html` and files at `/regfiles/QUAKE2.ZIP`, write `dataLinks: ['/regfiles/']` and link with
+`?data=../regfiles/QUAKE2.ZIP` (resolved against the page to `/regfiles/QUAKE2.ZIP`, then checked against the prefix).
 Each prefix starts and ends with `/` and names a folder (not `/`, the whole site); a bad entry is ignored with a note in
 the browser console. With no `dataLinks` (or an empty list) the page does not fetch anything for a `data=` link: it
 prints one console note and says in its status line that this site does not accept data links. This matters on a public
@@ -118,7 +121,7 @@ and `%` inside a value (`encodeURIComponent`); plain paths need nothing.
 
 **Same site, under a listed folder only.** The page refuses a value unless it is an `http` or `https` address on the very
 same origin as the page (same scheme, host and port) whose path, after `.` and `..` are resolved, starts with one of the
-`dataLinks` prefixes as written (`/%66iles/` does not count as `/files/`, and `%2e`, `%2f` and `%5c` in the path are
+`dataLinks` prefixes as written (`../regfiles/../other/x.zip` resolves to `/other/x.zip` and is refused; `/%66iles/` does not count as `/files/`, and `%2e`, `%2f` and `%5c` in the path are
 never accepted). It says so in plain words and fetches nothing. A link cannot make the page load files from another site,
 and an address that redirects is not followed (not even to a place on the same site: give the final address), so a
 redirect cannot lead the page elsewhere either. Cookies go only to this site. A link has no way to name where a file goes;
@@ -178,6 +181,20 @@ for certbot is), next to that grant, so that it holds for every virtual host tha
     Require ip 192.168.0.0/16 10.0.0.0/8
     Require ip 127.0.0.1 ::1
     # No directory listing of the files.
+    Options -Indexes
+</Directory>
+```
+
+The files can also live outside the document root, say in `/srv/q2-regfiles`, reached through an `Alias` (the folder and its
+parents must be readable by the user Apache runs as; Apache refuses an `Alias` target it has no `<Directory>` grant for, so
+the block below is also what allows the folder at all). Then `dataLinks: ['/regfiles/']`:
+
+```apache
+Alias /regfiles /srv/q2-regfiles
+
+<Directory "/srv/q2-regfiles">
+    Require ip 192.168.0.0/16 10.0.0.0/8
+    Require ip 127.0.0.1 ::1
     Options -Indexes
 </Directory>
 ```

@@ -36,7 +36,9 @@ async function dataServer(opts) {
     reqs.push(req.method + ' ' + url);
     let body = routes[url];
     if (!body) {
-      const file = path.join(t.BUILD, path.normalize(url === '/' ? '/index.html' : url));
+      // opts.mount ('/quake2'): the page lives in that folder of the site (the build is served below it)
+      const below = opts.mount && url.startsWith(opts.mount + '/') ? url.slice(opts.mount.length) : url;
+      const file = path.join(t.BUILD, path.normalize(below === '/' ? '/index.html' : below));
       if (file.startsWith(t.BUILD + path.sep) && fs.existsSync(file) && fs.statSync(file).isFile()) {
         res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Content-Length': fs.statSync(file).size, 'Cache-Control': 'no-store' });
         fs.createReadStream(file).pipe(res);
@@ -81,7 +83,7 @@ async function dataServer(opts) {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   return {
     server, mode, log, reqs, routes, etag,
-    base: `http://127.0.0.1:${server.address().port}/index.html`,
+    base: `http://127.0.0.1:${server.address().port}${opts.mount || ''}/index.html`,
     count: (u) => log.filter((x) => x === u).length,
     gets: (u) => reqs.filter((x) => x === 'GET ' + u).length,
     close: () => new Promise((r) => { server.close(r); if (server.closeAllConnections) { server.closeAllConnections(); } }),

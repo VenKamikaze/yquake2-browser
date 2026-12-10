@@ -17,7 +17,9 @@
 //               fetch the owner's own registered files from this site (see dataLinks).
 //
 //   dataLinks   [] (the default and what a public site must keep): ?data=URL in the page address is ignored. A private
-//               copy lists the path prefixes it accepts, e.g. dataLinks: ['/files/']: each prefix starts and ends with '/'
+//               copy lists the path prefixes it accepts, e.g. dataLinks: ['/files/']: absolute paths from the site's root
+//               (not relative to the page: a page at /quake2/index.html with files in /regfiles/ uses ['/regfiles/'] and the
+//               link ?data=../regfiles/QUAKE2.ZIP); each prefix starts and ends with '/'
 //               and names a folder, not the whole site. A link ?data=URL (repeatable, at most 16; a zip, pk3 or single
 //               file such as a .pak) is then used only when it is a relative or same-origin http(s) address whose
 //               path is under a prefix (no redirects, no %2e/%2f tricks). The files are installed like the player's own

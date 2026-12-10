@@ -16,6 +16,7 @@
 //   reload      a reload makes no second GET (one HEAD); a changed file is fetched again; a forgotten one is not fetched
 //   placement   a bare pak0.pak, a ctf/pak0.pak in a zip, a mod's pak and a pak0.pak that is nobody's: the upload rules
 //   optin       config.js's dataLinks: off, no request at all; on, only under the prefix however the address is written
+//   subfolder   a page in /quake2/ and data=../regfiles/QUAKE2.ZIP; paths that leave the prefix refused
 //   caps        a chunked body with no Content-Length over the limit; one limit for all links together
 //   validators  HEAD 405 falls back to GET; an ETag-only change; a kept file that changed
 //   replace     a link never replaces the player's own files; a failed install is undone
@@ -386,6 +387,30 @@ const scenarios = {
       const o = await visit(browser, s, '?' + q('/files/./pak0.pak'));
       check(await settled(o.page) === 'ready' && s.gets('/files/pak0.pak') === 1, 'a dot segment that stays inside the prefix is fine');
       await o.context.close();
+    } finally { await s.close(); }
+  },
+
+  async subfolder(browser) {
+    // the page is in a folder (/quake2/), the files in /regfiles/ beside it: the link goes up and over
+    const s = await dataServer({ mount: '/quake2', config: "window.Q2_CONFIG = { data: {}, dataLinks: ['/regfiles/'], relay: '', testMode: false };\n", demo: false, routes: {
+      '/regfiles/QUAKE2.ZIP': S.makeZip({ 'baseq2/pak0.pak': BASE0, 'baseq2/pak1.pak': PAK1 }),
+      '/other/x.zip': S.makeZip({ 'baseq2/pak0.pak': BASE0 }),
+      '/quake2/regfiles/QUAKE2.ZIP': S.makeZip({ 'baseq2/pak0.pak': BASE0 }),
+    } });
+    try {
+      check(/\/quake2\/index\.html$/.test(s.base), 'the page is served from /quake2/');
+      let o = await visit(browser, s, '?' + q('../regfiles/QUAKE2.ZIP'));
+      check(await settled(o.page) === 'ready' && (await kept(o.page)).join() === 'baseq2/pak0.pak:link,baseq2/pak1.pak:link', 'data=../regfiles/QUAKE2.ZIP from /quake2/index.html: installed');
+      check(/\(\/regfiles\/QUAKE2\.ZIP\)/.test((await text(o.page)).status), 'the notice names the resolved path');
+      await o.context.close();
+      for (const v of ['../regfiles/../other/x.zip', '../other/x.zip', 'regfiles/QUAKE2.ZIP', '/quake2/regfiles/QUAKE2.ZIP', '../%72egfiles/QUAKE2.ZIP', '/%72egfiles/QUAKE2.ZIP', '..%2fregfiles/QUAKE2.ZIP', '../regfiles/%2e%2e/other/x.zip']) {
+        o = await visit(browser, s, '?' + q(v));
+        const st = await settled(o.page);
+        const x = await text(o.page);
+        check(st === 'needdata' && /this site takes data links only from \/regfiles\//.test(x.err), `${v}: refused (${x.err.slice(0, 90)})`);
+        await o.context.close();
+      }
+      check(s.reqs.filter((r) => /other|quake2\/regfiles/.test(r)).length === 0, `nothing outside the prefix was requested (${s.reqs.filter((r) => /other|quake2\/regfiles/.test(r)).join()})`);
     } finally { await s.close(); }
   },
 
