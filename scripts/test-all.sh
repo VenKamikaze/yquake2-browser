@@ -169,7 +169,7 @@ run_step() {	# NAME COMMAND...
 		nfail=$((nfail + 1))
 		[ "$verbose" = 1 ] || { echo "    ---- end of $name.log ----"; tail -n 15 "$log" | sed 's/^/    /'; echo "    ----"; }
 	fi
-	[ "$rc" = 0 ] || [ "$fail_fast" = 0 ] || finish
+	[ "$rc" = 0 ] || [ "$rc" = 77 ] || [ "$fail_fast" = 0 ] || finish
 }
 skip_step() {
 	printf '%-22s SKIP  (%s)\n' "$1" "$2"
@@ -202,7 +202,8 @@ finish() {
 		[ "$s" = PASS ] && npass=$((npass + 1)); [ "$s" = SKIP ] && nskip=$((nskip + 1))
 	done
 	echo "$npass passed, $nfail failed, $nskip skipped, $((SECONDS)) s in all"
-	if [ "$nfail" = 0 ]; then echo "RESULT: PASS"; exit 0; fi
+	if [ "$nfail" = 0 ] && [ "$npass" = 0 ]; then echo "RESULT: NOTHING RUN ($nskip skipped)"; exit 77; fi
+	if [ "$nfail" = 0 ]; then echo "RESULT: PASS$([ "$nskip" -gt 0 ] && echo " ($nskip skipped)")"; exit 0; fi
 	echo "RESULT: FAIL"; exit 1
 }
 

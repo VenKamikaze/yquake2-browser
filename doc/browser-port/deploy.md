@@ -217,7 +217,9 @@ Arch Linux: the `apache` package (`sudo pacman -S apache`), its configuration in
 `httpd`, and Let's Encrypt's `certbot` for the certificate. On Debian and Ubuntu the package is `apache2`, the
 configuration is in `/etc/apache2/` (a site file in `sites-available/`, enabled with `a2ensite`), the service is `apache2`,
 and the modules below are switched on with `a2enmod mime filter deflate headers rewrite proxy proxy_http ssl socache_shmcb`
-instead of the `LoadModule` lines (that is also where the test runs: see the end).
+instead of the `LoadModule` lines (that is also where the test runs: see the end). There, `a2enmod ssl` already
+gives you `Listen 443` (`ports.conf`) and the TLS session cache (`ssl.conf`): leave `Listen 443` and `SSLSessionCache` out
+of the HTTPS block below, or Apache will not start (`/run/httpd` does not exist there either).
 
 **1. Modules.** In `/etc/httpd/conf/httpd.conf` make sure these are loaded (uncomment the lines; some are already,
 and `mod_authz_core` and `mod_dir` are in Arch's default file). `mod_proxy_wstunnel` is not needed: `upgrade=websocket` on
@@ -242,7 +244,8 @@ cannot start before the certificate exists. Give the site's directory (section 2
 least make it readable (`http` on Arch, `www-data` on Debian; the default modes of the unpack step are enough).
 
 **2. The port-80 virtual host**, `/etc/httpd/conf/extra/quake2.conf`: the redirect to HTTPS, except for the CA's
-challenge files (if you have a `:80` virtual host already, put these three rewrite lines in it):
+challenge files (if you have a `:80` virtual host already, put the three rewrite lines in it; the `<Directory>` below stays
+as it is):
 
 <!-- check-deploy: apache-site -->
 ```apache
@@ -255,6 +258,14 @@ challenge files (if you have a `:80` virtual host already, put these three rewri
     RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/
     RewriteRule ^ https://game.example.org%{REQUEST_URI} [R=301,L]
 </VirtualHost>
+
+# The site's directory, for every virtual host: Arch's default file denies everything outside /srv/http, and a
+# <Directory> inside a virtual host applies to that host only, so without this the challenge files of step 3
+# (and of every renewal) get 403 on port 80.
+<Directory "/var/www/quake2">
+    Require all granted
+    Options -Indexes
+</Directory>
 ```
 
 Start Apache with that file alone: `sudo apachectl configtest && sudo systemctl enable --now httpd` (do not include
@@ -330,6 +341,8 @@ Notes:
   binds TCP 443 and nothing on UDP: the relay's `-wt :443` does not clash with it, unlike Caddy and nginx with
   HTTP/3 (the test checks that no Apache process holds a UDP socket). Do not put an HTTP/3-capable proxy or CDN agent
   on the same address.
+- No `timeout=` is needed on `ProxyPass`: the relay pings every 5 seconds, so an idle connection stays open (one was
+  still open after 80 s under Apache's default 60 s `Timeout`, as measured by a reviewer).
 - The proxy lines are the only part the relay needs; for a relay on another machine put them in a virtual host of
   that machine's name (`relay.example.org`) and set `relay: 'wss://relay.example.org/vnet'` in `config.js`.
 

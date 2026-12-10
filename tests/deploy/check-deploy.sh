@@ -175,6 +175,7 @@ if [ "$server" = apache ]; then
 	chmod 644 "$le"/*.pem
 	printf 'text/html\t\t\thtml htm\napplication/javascript\tjs\ntext/css\t\t\tcss\ntext/plain\t\t\ttxt\n' > "$a/conf/mime.types"	# no wasm: the guide must say it
 	echo "<html>the server's default root</html>" > "$a/srv-http/index.html"
+	mkconf() {	# FILE with-ssl(0/1): the test's httpd.conf, with the 443 file included or not
 	{
 		echo "# The test's small httpd.conf in Arch's layout (not Arch's full default file)."
 		echo "ServerRoot \"$a\""
@@ -182,7 +183,7 @@ if [ "$server" = apache ]; then
 		builtin="$("$httpd" -l)"	# Arch's httpd loads these as shared modules; Debian's has some built in
 		for m in mpm_event authz_core log_config dir autoindex; do grep -q "mod_$m.c" <<<"$builtin" || echo "LoadModule ${m}_module modules/mod_$m.so"; done
 		blk apache-modules
-		echo "PidFile \"$a/run/httpd.pid\""
+		echo "PidFile \"$a/run/httpd-$2.pid\""
 		echo "DefaultRuntimeDir \"$a/run\""
 		echo "ErrorLog \"$a/logs/error_log\""
 		echo "LogLevel warn"
@@ -193,16 +194,21 @@ if [ "$server" = apache ]; then
 		echo "    Require all denied"
 		echo "</Directory>"
 		echo "DocumentRoot \"$a/srv-http\""
-		echo "# as Arch's default: a broad <Directory> with listings on, which the guide's own <Directory> must turn off"
-		echo "<Directory \"$work\">"
+		echo "# as Arch's default: only /srv/http (here srv-http) is granted, with listings on"
+		echo "<Directory \"$a/srv-http\">"
 		echo "    Options Indexes FollowSymLinks"
 		echo "    AllowOverride none"
 		echo "    Require all granted"
 		echo "</Directory>"
+		echo "# an admin's broad Options (no Require: access to the site must come from the guide), which the guide must keep off listings"
+		echo "<Directory \"$work\">"
+		echo "    Options Indexes FollowSymLinks"
+		echo "</Directory>"
 		echo "DirectoryIndex index.html"
 		echo "Include conf/extra/quake2.conf"
-		echo "Include conf/extra/quake2-ssl.conf"
-	} > "$a/conf/httpd.conf"
+		[ "$2" = 1 ] && echo "Include conf/extra/quake2-ssl.conf"
+	} > "$1"
+	}
 	# the guide's blocks: only the ports, the paths and the relay's port are replaced
 	blk apache-site | sed -e "s#\*:80>#127.0.0.1:$http_port>#" -e "s#/var/www/quake2#$site#g" \
 		-e "s#https://game\.example\.org%#https://game.example.org:$site_port%#" > "$a/conf/extra/quake2.conf"
@@ -211,17 +217,27 @@ if [ "$server" = apache ]; then
 		-e "s#127\.0\.0\.1:8080/vnet#127.0.0.1:$relay_http/vnet#g" > "$a/conf/extra/quake2-ssl.conf"
 	t_check "the substitutions changed only what they should: the port-80 file has the test's port and the redirect names the https port" \
 		bash -c 'grep -q "<VirtualHost 127.0.0.1:$1>" "$3" && grep -q "https://game.example.org:$2%{REQUEST_URI}" "$3" && grep -q "ProxyPass  *\/vnet http://127.0.0.1:$4/vnet upgrade=websocket" "$5"' _ "$http_port" "$site_port" "$a/conf/extra/quake2.conf" "$relay_http" "$a/conf/extra/quake2-ssl.conf"
+	mkconf "$a/conf/httpd-80.conf" 0; mkconf "$a/conf/httpd.conf" 1
 	chown -R nobody "$a/run" "$a/logs"
 	nobody_gid="$(id -g nobody)"
-	apache_run() { setpriv --reuid=nobody --regid="$nobody_gid" --clear-groups "$httpd" -f "$a/conf/httpd.conf" "$@"; }
-	t="$(apache_run -t 2>&1)"
+	apache_run() { local c="$1"; shift; setpriv --reuid=nobody --regid="$nobody_gid" --clear-groups "$httpd" -f "$a/conf/$c" "$@"; }
+	# a CA's challenge file, as certbot's webroot method writes it
+	mkdir -p "$site/.well-known/acme-challenge"; echo "token-$RANDOM.thumbprint" > "$site/.well-known/acme-challenge/tok"
+	acme_ok() { [ "$(curl -s --noproxy '*' -H 'Host: game.example.org' "http://127.0.0.1:$http_port/.well-known/acme-challenge/tok")" = "$(cat "$site/.well-known/acme-challenge/tok")" ]; }
+	# the guide's order: Apache first runs with the port-80 file alone (quake2-ssl.conf does not exist yet), where certbot gets the certificate
+	apache_run httpd-80.conf -DFOREGROUND > "$work/apache80.out" 2>&1 &
+	a80=$!; t_pids+=($a80)
+	for i in $(seq 1 100); do [ -f "$a/run/httpd-0.pid" ] && break; sleep 0.1; done
+	t_check "with the port-80 file alone, the CA's challenge file is served (200, its exact content: certbot's webroot step)" acme_ok
+	kill "$(cat "$a/run/httpd-0.pid")"; wait "$a80" 2>/dev/null; for i in $(seq 1 100); do curl -s -o /dev/null "http://127.0.0.1:$http_port/" || break; sleep 0.1; done
+	t="$(apache_run httpd.conf -t 2>&1)"
 	echo "$t" | sed 's/^/    /'
 	t_check "configtest of the guide's modules and both site blocks: Syntax OK" bash -c 'grep -q "Syntax OK" <<<"$1"' _ "$t"
-	apache_run -DFOREGROUND > "$work/apache.out" 2>&1 &
+	apache_run httpd.conf -DFOREGROUND > "$work/apache.out" 2>&1 &
 	t_pids+=($!)
 	for i in $(seq 1 100); do curl -sk -o /dev/null "https://127.0.0.1:$site_port/" && break; sleep 0.1; done
 	t_check "Apache is up (https on 127.0.0.1:$site_port, http on $http_port, running as nobody)" curl -sk -o /dev/null "https://127.0.0.1:$site_port/index.html"
-	[ -f "$a/run/httpd.pid" ] || { cat "$work/apache.out" "$a/logs/error_log" >&2; t_result; }
+	[ -f "$a/run/httpd-1.pid" ] || { cat "$work/apache.out" "$a/logs/error_log" >&2; t_result; }
 fi
 
 # ---- 6. the guide's checks ----------------------------------------------------------------------------------------------
@@ -265,8 +281,8 @@ if [ "$server" = apache ]; then
 	t_check "port 80 redirects to https (301, Location with the page's host name and path)" bash -c 'grep -q "^HTTP/1.1 301" <<<"$1" && grep -qi "^location: https://game.example.org:$2/index.html?x=1" <<<"$1"' _ "$R_http" "$site_port"
 	R_evil="$(curl -s --noproxy "*" -o /dev/null -D - -H 'Host: evil.example.net' "http://127.0.0.1:$http_port/p" | tr -d '\r')"
 	t_check "the redirect ignores a foreign Host header (it goes to the page's own host name)" bash -c 'grep -qi "^location: https://game.example.org:$2/p" <<<"$1"' _ "$R_evil" "$site_port"
-	t_check "port 80 leaves /.well-known/acme-challenge/ alone (not redirected, for the CA)" bash -c '[ "$(curl -s --noproxy "*" -o /dev/null -w "%{http_code}" -H "Host: game.example.org" "http://127.0.0.1:$1/.well-known/acme-challenge/x")" != 301 ]' _ "$http_port"
-	t_check "a request that brings its own X-Forwarded-For still reaches the relay (101)" bash -c 'curl -sik --noproxy "*" --resolve "game.example.org:$1:127.0.0.1" --http1.1 -N --max-time 3 "https://game.example.org:$1/vnet" -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -H "Origin: https://game.example.org:$1" -H "X-Forwarded-For: 203.0.113.9" | head -1 | grep -q "^HTTP/1.1 101"' _ "$site_port"
+	t_check "port 80 serves the CA's challenge file as 200 with its exact content, not redirected, with both files included (renewals)" acme_ok
+	t_check "a request that brings its own X-Forwarded-For still reaches the relay (101; which address the relay counts is not visible here)" bash -c 'curl -sik --noproxy "*" --resolve "game.example.org:$1:127.0.0.1" --http1.1 -N --max-time 3 "https://game.example.org:$1/vnet" -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -H "Origin: https://game.example.org:$1" -H "X-Forwarded-For: 203.0.113.9" | head -1 | grep -q "^HTTP/1.1 101"' _ "$site_port"
 	# no UDP socket in any Apache process: no HTTP/3, so UDP 443 stays free for the relay's WebTransport
 	apache_pids="$(for p in $(t_descendants "${t_pids[-1]}"); do echo "$p"; done)"
 	udp_held="$(python3 -I - $apache_pids <<'PY'
