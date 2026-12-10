@@ -1,6 +1,6 @@
 # Browser port and vnet networking: work plan
 
-Status: C1 to C9 implemented (see their implementation notes), revision 2 (9 Dec 2026, after the user's answers; see section 0).
+Status: C1 to C9 and the C10 wrap-up (the Windows build) implemented (see their implementation notes), revision 2 (9 Dec 2026, after the user's answers; see section 0).
 This file is the hand-off for the chunks below; each chunk is meant to be
 finished, reviewed and fixed in one session.
 
@@ -294,7 +294,7 @@ mechanical. Every chunk ends with the reviewer running the listed acceptance
 commands. Paths are relative to the repo root; `DL:` paths are in the
 reference port (read-only).
 
-Order: C1 (done) → C2 → C3 → C4 → C5 → C6 → C7 → C8 → C9. C3 is native-only
+Order: C1 (done) → C2 → C3 → C4 → C5 → C6 → C7 → C8 → C9 → C10 (wrap-up: Windows). C3 is native-only
 and may run in parallel with C2 (they share no files once C2 has moved
 `stuff/emscripten`; merge `CMakeLists.txt` with care). C7's data work may
 start after C2 in parallel with C3–C5 if `web/page.js` edits are coordinated;
@@ -2233,6 +2233,57 @@ sequential is safer.
     are run by hand), a native player on another machine, browsers other
     than Chromium.
 
+### C10. Wrap-up: the native Windows build (MinGW-w64 cross-compile)
+
+- **Goal (Q9, the user's "MinGW cross-compile as final wrap-up step"):** build
+  the Windows client, server and game modules with and without `WITH_VNET`,
+  fix what the browser-port changes break there, run what can be run, and
+  package it. **Tier:** standard.
+- **Implementation notes (C10, as built):**
+  - Toolchain: Ubuntu 24.04's `mingw-w64` (GCC 13, win32 thread model,
+    mingw-w64 11.0.1) and `wine64` 9.0, installed in the container with apt
+    (nothing in the repository assumes them). SDL 3 `release-3.4.2` (the
+    browser build's tag) is cross-built from git with SDL's own MinGW
+    toolchain file into `build-deps/windows/`. cURL and OpenAL are off
+    (`WITH_CURL=no WITH_OPENAL=no`; both optional, loaded at run time on
+    Windows; a compile with them on was clean, nothing ships them).
+  - `scripts/build-windows.sh` (`--no-vnet`, `--both`, `--server`,
+    `--addons`, `--no-zip`, `--clean`; `MINGW_CHOST=i686-w64-mingw32` for 32
+    bit) runs the Makefile as upstream's MinGW build, from trees of links in
+    `build-windows/{vnet,novnet}/` so the Linux `release/` is never touched,
+    builds the addons with their own Makefiles, and packs
+    `build-windows/dist/yquake2-windows-VERSION-ARCH[-novnet].zip` (programs,
+    `SDL3.dll`, `LICENSE`, `LICENSE.SDL3.txt`, `LICENSE.vnet` when vnet is
+    linked, `README.txt`, `SHA256SUMS`; no game data, refused by name and
+    header). CMake with SDL's toolchain file builds it too.
+  - Source changes: none were needed in the engine, the server, the client,
+    the file system, the hashes, the shim or `windows/network.c` (the C4
+    mirror compiled and ran as reviewed), and none in `ext/vnet`, whose C
+    client builds for Windows as it is (Winsock, `rand_s`, `QueryPerformanceCounter`), clean
+    with `-Wall -Wextra`. The Makefile got `WINDRES ?= windres` (the icon's
+    resource compiler was a fixed `windres`) and a GCC version check that
+    drops a `-win32` suffix (Debian's MinGW says `13-win32`, which made
+    `test` print "Illegal number").
+  - Warnings: none from any of it (Makefile and CMake, both variants, the
+    32-bit Makefile build, the addons; the unit tests with `-Wextra
+    -Werror`). The programs need `SDL3.dll` and Windows' own DLLs only.
+  - `tests/net/test-windows.sh` (the `test-all.sh` step `windows`, which
+    builds with `build-windows.sh --both --addons --no-zip` first and is a
+    SKIP without MinGW-w64 or Wine; about 45 s): the unit tests under Wine;
+    `q2ded.exe` on `demo1` joined by `q2probe` over UDP and through a relay
+    room (connect, configstrings, baselines, a frame, a fragmented 1304-byte
+    rcon packet reassembled by the Windows server) and quitting with status
+    0 on `rcon quit`; the `WITH_VNET=no` build; the addons' `game.dll`;
+    `yquake2.exe` (software renderer, under Xvfb) joining the Linux
+    `q2ded`'s room. By hand: `ref_gl1`/`ref_gl3` render `demo1` under Wine
+    with llvmpipe; `ref_gles3` has no GLES there.
+  - Found under Wine (upstream behaviour, left alone): Windows' `q2ded`
+    stops without a console (the test gives it a pseudo terminal), and its
+    IPv6 socket fails (`getaddrinfo` of `::/128`). Wine 9.0's `wineserver`
+    aborts without `/run/user/UID` (the test creates it as root).
+  - Not verified: Windows itself, real GPUs and sound, the launcher, the
+    firewall, a Windows host on a real network, the 32-bit build at run time.
+
 ---
 
 ## 4. Testing resources and conventions
@@ -2310,9 +2361,10 @@ Still open:
   redistribution terms need checking either way.
 - **Q7, Q8:** decided, see above (Q7 by the user: "Upload to play or
   host", below and C8b).
-- **Q9. Windows native.** The Makefile's MinGW build gets the same vnet lines
-  but cannot be built or tested here. Acceptable as "reviewed, untested", or
-  should a MinGW cross toolchain be installed for a compile check?
+- **Q9. Windows native.** Resolved (C10): a MinGW-w64 cross toolchain was
+  installed; the Windows build compiles cleanly with and without vnet and
+  runs under Wine in the tests (`scripts/build-windows.sh`,
+  `tests/net/test-windows.sh`); it was not run on Windows itself.
 
 ### User decisions after C2 (apply in C7/C8 and the wrap-up)
 
@@ -2324,7 +2376,7 @@ Still open:
 - Contents: baseq2/pak1.pak 12,992,754; baseq2/pak2.pak 45,055; ctf/pak0.pak 12,101,005
 - Third-party game.wasm uploads: off for now (user). Replaced by the next decision.
 - Upload to play or host (user, C8b). A player may upload a third-party mod's `game.wasm` with its paks and files, to play it alone or host it. Before that custom code first runs, a warning asks, and the player must explicitly choose to continue (Cancel is the default). Joiners never download or run game code.
-- Windows: code review only; MinGW cross-compile as final wrap-up step (user).
+- Windows: code review only; MinGW cross-compile as final wrap-up step (user). Done in C10.
 - Hosts refuse only id's paks (user, during C7). A relay player (`NA_VNET`; in the browser always) is refused a file only when it comes from an id pak: (a) a pak whose SHA-256 is in the engine's list (`fs_id_hashes` in `src/common/filesystem.c`), or (b) a pak with an id name in an id game directory (baseq2/pak0-2, ctf/pak0, xatrix/pak0, rogue/pak0). Hashing is lazy (first download request from a relay player) and cached per pak. Third-party paks' files and loose files are sent; plain UDP is unchanged. What a host shares is the host's responsibility (`doc/browser-port/playing-online.md`). The hash table is marked for extension: xatrix and rogue hashes are added in C8; no hashes are invented (retail pak0, xatrix, rogue are name-only for now).
   Refinement (review of C7): `video/` and `music/` are never sent to relay players, and in the browser no loose file is (the page's loose files are the player's id data). The engine also knows the retail paks by their documented MD5.
   Refinement (review of C8b): in the browser the loose files of a mod the player added (a game directory of the data directory other than baseq2, ctf, xatrix, rogue) are sent, as a native host's are; program code and names another file system reads as other files (trailing dot, space or slash, `~`) never are.

@@ -50,7 +50,8 @@ fix is in `PLAN.md`'s implementation notes.
 - **Browsers other than Chromium** (Firefox, Safari: their WebAssembly compile limits, WebTransport support, storage
   rules), mobile browsers, screen readers on the dialogs, a really minimised window (Playwright keeps its pages visible; a
   tab hidden behind another was measured, a minimised window was not reachable under Xvfb).
-- **Windows native:** the Makefile's MinGW lines are reviewed, not built. A MinGW cross-compile is a planned wrap-up step.
+- **Windows native on Windows:** the MinGW-w64 build is compiled and run under Wine here (`building.md`), never on
+  Windows itself: real GPUs, sound, the launcher, the firewall and a Windows host on a real network are untested.
 - **The `remote` rule** end to end (no server here sends a joiner `game`/`map`): the page's side is tested, the engine's
   flag by review.
 - **A real third-party mod** built for this engine: none exists yet; the tests use the base game's code under other names.

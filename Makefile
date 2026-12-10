@@ -123,6 +123,12 @@ CONFIG_FILE:=config.mk
 # Needs to be overridable for cross-compilation.
 PKG_CONFIG ?= pkgconf
 
+# WINDRES
+# The resource compiler for the Windows icon. Needs to be
+# overridable for cross-compilation, e.g. with MinGW-w64 on
+# Linux: x86_64-w64-mingw32-windres (scripts/build-windows.sh).
+WINDRES ?= windres
+
 # ----------
 
 # In case of a configuration file being present, we'll just use it
@@ -181,7 +187,8 @@ COMPILER := clang
 COMPILERVER := $(shell $(CC)  -dumpversion | sed -e 's/\.\([0-9][0-9]\)/\1/g' -e 's/\.\([0-9]\)/0\1/g' -e 's/^[0-9]\{3,4\}$$/&00/')
 else ifeq ($(shell $(CC) -v 2>&1 | grep -c -E "(gcc version|gcc-Version)"), 1)
 COMPILER := gcc
-COMPILERVER := $(shell $(CC)  -dumpversion | sed -e 's/\.\([0-9][0-9]\)/\1/g' -e 's/\.\([0-9]\)/0\1/g' -e 's/^[0-9]\{3,4\}$$/&00/')
+# The first sed drops a suffix like Debian's MinGW-w64 "13-win32".
+COMPILERVER := $(shell $(CC)  -dumpversion | sed -e 's/-.*//' -e 's/\.\([0-9][0-9]\)/\1/g' -e 's/\.\([0-9]\)/0\1/g' -e 's/^[0-9]\{3,4\}$$/&00/')
 else
 COMPILER := unknown
 endif
@@ -516,7 +523,7 @@ ifeq ($(YQ2_OSTYPE), Windows)
 icon:
 	@echo "===> WR $(BUILDROOT)/icon/icon.res"
 	${Q}mkdir -p $(BUILDROOT)/icon
-	${Q}windres src/backends/windows/icon.rc -O COFF -o $(BUILDROOT)/icon/icon.res
+	${Q}$(WINDRES) src/backends/windows/icon.rc -O COFF -o $(BUILDROOT)/icon/icon.res
 endif
 
 # ----------

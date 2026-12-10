@@ -1,7 +1,7 @@
 # Building, running and testing
 
 Everything here was run in the development container (Linux x86_64, root, no display; Chromium and Playwright
-preinstalled). Windows is reviewed only.
+preinstalled). Windows is cross-compiled there with MinGW-w64 and run under Wine; it was not run on Windows itself.
 
 ## Get the sources
 
@@ -44,6 +44,84 @@ older:
 build-deps/cmake-venv/bin/cmake -S . -B /tmp/q2-cmake -DYQ2_BUILD_CLIENT=OFF && cmake --build /tmp/q2-cmake -j4
 ctest --test-dir /tmp/q2-cmake        # net_frag and frag_vnet_loopback_1..4
 ```
+
+## The Windows build (MinGW-w64, cross-compiled on Linux)
+
+```bash
+apt-get install mingw-w64 cmake pkg-config   # Arch: pacman -S mingw-w64-gcc cmake pkgconf
+scripts/build-windows.sh                     # build-windows/vnet/release/ and build-windows/dist/yquake2-windows-VERSION-x86_64.zip
+scripts/build-windows.sh --both --addons     # also WITH_VNET=no (build-windows/novnet/, ...-novnet.zip) and ctf, xatrix, rogue
+scripts/build-windows.sh --server            # only q2ded.exe and baseq2/game.dll (no SDL needed)
+```
+
+What the script does (`--help` lists the options):
+
+- **SDL 3** at the tag `release-3.4.2` (the browser build's): the checkout in `build-deps/SDL3` (shared with
+  `setup-emsdk.sh`; cloned with git when missing), cross-built once with SDL's own
+  `build-scripts/cmake-toolchain-mingw64-x86_64.cmake` into `build-deps/windows/sdl3-x86_64-w64-mingw32/`.
+- **The engine** with the Makefile, as upstream builds it with MinGW, from a tree of links in `build-windows/vnet/`
+  (and `novnet/`), so make's `build/` and `release/` there never touch the Linux build's:
+  ```bash
+  env INCLUDE= LDFLAGS= PKG_CONFIG_LIBDIR=build-deps/windows/sdl3-x86_64-w64-mingw32/lib/pkgconfig \
+      make YQ2_OSTYPE=Windows MINGW_CHOST=x86_64-w64-mingw32 CC=x86_64-w64-mingw32-gcc \
+      WINDRES=x86_64-w64-mingw32-windres PKG_CONFIG=pkg-config WITH_CURL=no WITH_OPENAL=no WITH_VNET=yes \
+      config client server game ref_gl1 ref_gl3 ref_gles3 ref_soft
+  ```
+  `INCLUDE` and `LDFLAGS` are emptied because the Makefile's Windows defaults (`-I/usr/include`, `-L/usr/lib`) are
+  MSYS2's and would pull the Linux headers in. The Makefile got two small changes for this: `WINDRES` (the resource
+  compiler of the icon, was a fixed `windres`) and its GCC version check, which now accepts Debian's `13-win32`.
+- **cURL and OpenAL are off** (`WITH_CURL=no`: no HTTP downloads, files come from the game server as in the original;
+  `WITH_OPENAL=no`: sound through SDL). Both are optional; on Windows the engine would load their DLLs at run time and
+  need only their headers to build (a compile of the client with both on, using the Linux packages' headers, was clean,
+  but nothing ships or tests them).
+- **The addons** (`--addons`): `scripts/fetch-addons.sh`, then each addon's own Makefile in `build-windows/addons/NAME/`;
+  the `game.dll` is copied into `ctf/`, `xatrix/`, `rogue/` of each build.
+- **The zip** in `build-windows/dist/`: `quake2.exe` (the launcher), `yquake2.exe`, `q2ded.exe`, the four renderers,
+  `baseq2/game.dll` (and the addons' when built), `SDL3.dll`, `LICENSE`, `LICENSE.SDL3.txt` (zlib),
+  `LICENSE.vnet` (MIT; not in the `-novnet` zip), `README.txt` (what it is, where the game data goes, how rooms work)
+  and `SHA256SUMS`, with a `.sha256` next to it. No game data: a `.pak`/`.pkz` name or a pak's or zip's header stops
+  the script. Entry names are sorted and their time stamps are `SOURCE_DATE_EPOCH` (the commit's time), but the
+  programs themselves carry their link time, so two builds differ.
+
+`MINGW_CHOST=i686-w64-mingw32` builds 32-bit Windows instead (built once, clean, not run). Other environment: `JOBS`,
+`DEPS_DIR`, `SDL3_DIR`, `OUT_DIR`, `VERSION`; make arguments after `--`.
+
+**Run-time DLLs.** The programs need `SDL3.dll` (in the zip; not `q2ded.exe` or the game modules) and Windows' own
+DLLs only: `KERNEL32`, `USER32`, `SHELL32`, `WINMM`, `WS2_32`, `msvcrt`, `OPENGL32` (`ref_gl1.dll`), and for
+`SDL3.dll` also `ADVAPI32`, `GDI32`, `IMM32`, `OLEAUT32`, `ole32`, `SETUPAPI`, `VERSION`. libgcc is linked statically
+(`-static-libgcc`) and Ubuntu's default MinGW compiler (the win32 thread model) needs no `libwinpthread-1.dll`; checked
+with `x86_64-w64-mingw32-objdump -p`.
+
+**CMake** builds Windows too (CMake 3.31, as for the rest: `build-deps/cmake-venv/bin/cmake` where the system's is
+older; with and without `YQ2_WITH_VNET`, clean):
+
+```bash
+cmake -S . -B build-windows/cmake -DCMAKE_TOOLCHAIN_FILE=$PWD/build-deps/SDL3/build-scripts/cmake-toolchain-mingw64-x86_64.cmake \
+    -DCMAKE_PREFIX_PATH=$PWD/build-deps/windows/sdl3-x86_64-w64-mingw32 -DCURL_SUPPORT=OFF -DOPENAL_SUPPORT=OFF \
+    -DCMAKE_CROSSCOMPILING_EMULATOR=wine
+cmake --build build-windows/cmake -j4 && ctest --test-dir build-windows/cmake   # the unit tests run under Wine
+```
+
+**Tested, under Wine 9.0** (Ubuntu's `wine64`; `tests/net/test-windows.sh`, the `windows` step of `test-all.sh`): the
+networking unit tests (shim, SHA-256, MD5, the shim over vnet's loopback, built with `-Wall -Wextra -Werror`);
+`q2ded.exe` on `demo1` joined by the Linux `q2probe` over UDP and through a local relay room (challenge, connect,
+configstrings, baselines, the first frame, a 1304-byte rcon packet sent as two fragments and put together by the
+Windows server), and ending cleanly on `rcon quit` (status 0); the `WITH_VNET=no` build; `ctf`, `xatrix` and `rogue`'s
+`game.dll` starting and spawning `demo1`; `yquake2.exe` (SDL 3, software renderer, no sound, under Xvfb) joining a room
+of the Linux `q2ded` with `connect room:CODE`. By hand: `ref_gl1.dll` and `ref_gl3.dll` load `demo1` under Wine and
+Xvfb (Mesa's llvmpipe); `ref_gles3.dll` does not start there (no OpenGL ES under Wine; on Windows it needs an
+EGL/GLES driver such as ANGLE, as upstream's), and the client falls back to `ref_gl1.dll`.
+
+**Not tested:** Windows itself (10/11), real GPUs, sound, the `quake2.exe` launcher, the firewall prompt, a Windows
+host reached over a real network, the native menus on Windows, the 32-bit build at run time, cURL and OpenAL builds.
+Under Wine `q2ded.exe` prints `NET_IPSocket ERROR: getaddrinfo: Host not found.` for its IPv6 socket (upstream
+asks for the passive address `::/128`, which Wine does not take); IPv4 is unaffected.
+
+**Wine notes.** Windows' `q2ded.exe` reads its console and stops (`Error getting # of console events`) when it has
+none, so the test starts it on a pseudo terminal (`script`) and reads its `qconsole.log` (`+set logfile 2`). Wine 9.0's
+`wineserver` aborts (`free(): invalid pointer`) when `/run/user/UID` is missing, as in containers without a login
+session; the test creates `/run/user/0` when it runs as root and skips otherwise. It uses a Wine prefix of its own and
+stops its `wineserver` (`wineserver -k`) at the end.
 
 ## The browser build
 
@@ -122,6 +200,7 @@ UDP port 27910 free and run one at a time.
 | abi | `scripts/check-game-abi.sh [game.wasm]` | a game module imports only what the engine exports (`scripts/game-abi.txt`) | 1 s |
 | net-relay | `tests/net/test-relay.sh [--only RE]` | `q2ded` and a probe client through a local relay: no relay, rooms, impairment, lost connect, vanished players, download rules, rejoin, loading players; the native client under Xvfb | 1 min |
 | net-errors | `tests/net/test-relay-errors.sh` | every way a room fails ends with its message | 1 min |
+| windows | `tests/net/test-windows.sh [--only RE]` | the MinGW-w64 build under Wine: unit tests, `q2ded.exe` over UDP and in a relay room, the addons, the client joining a room; **skipped, not passed, without MinGW-w64 or Wine** | 45 s |
 | web-smoke | `node tests/web/smoke.js` | the page and the engine: the demo's timedemo, the game module, pacing, a map, quit, a fatal error (`SMOKE_SABOTAGE=blank\|noquit`) | 1 min |
 | web-gameload | `node tests/web/gameload.js` | the game module loads and runs in node and Chromium | 5 s |
 | web-missing-import | `tests/web/missing-import.sh` | a game module needing an unexported function is refused with its name (builds a variant) | 2 min |
@@ -154,6 +233,7 @@ and UDP checks. `DEPLOY_MD=FILE` runs a broken copy of the guide for the failure
 
 ## Warnings
 
-A clean build has none from this repository's code: native Makefile (with and without `WITH_VNET`), native CMake and
-`scripts/build-wasm.sh`. Upstream's three `-Wunused-but-set-global` warnings for the cURL-only globals of
+A clean build has none from this repository's code: native Makefile (with and without `WITH_VNET`), native CMake,
+`scripts/build-wasm.sh`, and the MinGW-w64 builds (Makefile and CMake, with and without vnet; the Makefile's 32-bit
+build and the addons too). Upstream's three `-Wunused-but-set-global` warnings for the cURL-only globals of
 `cl_download.c` show in a full wasm build, and the addons compile with a few `-Wunused-but-set` of their own.

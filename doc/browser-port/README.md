@@ -59,7 +59,8 @@ scripts/package-release.sh --with-demo               # a tarball of the static s
   explicit consent dialog; joiners never download or run game code.
 - **The native Makefile build gets vnet** and is the primary native build; CMake builds the browser version (D1).
 - **Hosting from a browser tab matters most** (D10): the main loop is shaped for hidden-tab hosting.
-- **Windows:** reviewed, not built or run here.
+- **Windows:** cross-compiled with MinGW-w64 (`scripts/build-windows.sh`, a zip with SDL3.dll) and run under Wine in the
+  tests; not run on Windows itself (`building.md`, "The Windows build").
 
 ## Status
 
@@ -67,6 +68,7 @@ scripts/package-release.sh --with-demo               # a tarball of the static s
 |---|---|
 | C1 to C8b | implemented and tested (see `PLAN.md`'s notes) |
 | C9 | this documentation, `scripts/package-release.sh`, `scripts/test-all.sh`, `tests/deploy/`, Playwright pinned in `package.json` |
+| C10 | wrap-up: the Windows build (`scripts/build-windows.sh`, `tests/net/test-windows.sh`) |
 
 ## Tests
 

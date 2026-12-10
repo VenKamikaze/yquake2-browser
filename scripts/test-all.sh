@@ -18,7 +18,9 @@
 #
 # Steps (name: what): unit: tests/net C unit tests, plain and ASan/UBSan (scripts/test-native-unit.sh); abi:
 # scripts/check-game-abi.sh on every built game module; net-relay, net-errors: tests/net/test-relay.sh and
-# test-relay-errors.sh (q2ded and q2probe through a local relay; UDP port 27910 must be free); web-NAME: node
+# test-relay-errors.sh (q2ded and q2probe through a local relay; UDP port 27910 must be free); windows:
+# tests/net/test-windows.sh (the MinGW-w64 build under Wine: unit tests, q2ded.exe joined over UDP and a relay room, the
+# client in a room, the addons; SKIP without MinGW-w64 or Wine, about 45 s otherwise); web-NAME: node
 # tests/web/NAME.js (web-missing-import: tests/web/missing-import.sh); deploy: tests/deploy/check-deploy.sh (the
 # deployment guide, followed with the packaged site); deploy-apache: the same with `--server apache`, the guide's Apache
 # blocks run for real by an unprivileged Apache (SKIP, not PASS, where no Apache is installed: exit status 77). The web and deploy steps need Playwright's Chromium (npm ci: the
@@ -57,6 +59,7 @@ steps=(
 	"abi|native|abi_all"
 	"net-relay|native|tests/net/test-relay.sh"
 	"net-errors|native|tests/net/test-relay-errors.sh"
+	"windows|native|tests/net/test-windows.sh"
 	"web-smoke|browser|node tests/web/smoke.js"
 	"web-gameload|browser|node tests/web/gameload.js"
 	"web-missing-import|browser|tests/web/missing-import.sh"
@@ -219,7 +222,7 @@ if [ "$build" = 1 ]; then
 		[[ "$k" == *slow* && "$skip_slow" = 1 ]] && continue
 		[[ "$k" == browser* && "$skip_browser" = 1 ]] && continue
 		case "$n" in unit) ;; *) need_data=1 ;; esac
-		case "$n" in net-*|deploy*|web-netplay) need_native=1 ;; esac
+		case "$n" in net-*|windows|deploy*|web-netplay) need_native=1 ;; esac
 		[ "$n" = abi ] || [[ "$k" == browser* ]] && need_wasm=1
 		[[ "$k" == browser* ]] && need_browser=1
 	done
@@ -227,6 +230,10 @@ if [ "$build" = 1 ]; then
 	if [ "$need_native" = 1 ]; then
 		run_step build-native "scripts/build-native.sh"
 		run_step build-relay "scripts/build-relay.sh"
+	fi
+	# the Windows build only where MinGW-w64 and Wine are installed (the windows step skips otherwise)
+	if want windows && command -v x86_64-w64-mingw32-gcc >/dev/null && command -v wine >/dev/null; then
+		run_step build-windows "scripts/build-windows.sh --both --addons --no-zip"
 	fi
 	if [ "$need_wasm" = 1 ]; then
 		run_step build-wasm "scripts/build-wasm.sh"
