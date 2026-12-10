@@ -59,8 +59,8 @@ scripts/package-release.sh --with-demo               # a tarball of the static s
   explicit consent dialog; joiners never download or run game code.
 - **The native Makefile build gets vnet** and is the primary native build; CMake builds the browser version (D1).
 - **Hosting from a browser tab matters most** (D10): the main loop is shaped for hidden-tab hosting.
-- **Windows:** cross-compiled with MinGW-w64 (`scripts/build-windows.sh`, a zip with SDL3.dll) and run under Wine in the
-  tests; not run on Windows itself (`building.md`, "The Windows build").
+- **Windows:** cross-compiled with MinGW-w64 (`scripts/build-windows.sh`, a zip with SDL3.dll and its source
+  tarball) and run under Wine in the tests; not run on Windows itself (`building.md`, "The Windows build").
 
 ## Status
 

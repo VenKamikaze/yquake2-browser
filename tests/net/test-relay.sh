@@ -48,7 +48,9 @@
 #              file system reads as such a file (a trailing dot or slash, a
 #              '~': Windows' short names) and a program extension inside
 #              the name (game.dll.bak); plain UDP players get all of them,
-#              as before
+#              as before; and the folder rules ignore case (MAPS/x.bsp is
+#              refused as maps/x.bsp is, from a numbered pak or with
+#              allow_download_maps 0)
 #   rejoin     a relay player leaves and connects again at once from the
 #              same room address and qport (a page leaving and joining
 #              again): the server gives it its old place (the zombie slot)
@@ -296,6 +298,10 @@ downloads_case() {
 	cp "$q2_data/baseq2/pak0.pak" "$home/renamed-demo.pak"
 	# a third party's pak (no id name, no id hash): its files are sent
 	python3 "$root/tests/net/mkpak.py" "$home/thirdparty.pak" "$thirdfile=1500000"
+	# a third party's map (not in a protected, numbered pak): allow_download_maps decides
+	python3 "$root/tests/net/mkpak.py" "$home/thirdmaps.pak" "maps/q2probe.bsp=3000"
+	# and a map in a numbered pak (protected: its maps are never offered), not an id name
+	python3 "$root/tests/net/mkpak.py" "$home/pak5.pak" "maps/q2prot.bsp=3000"
 	host_room downloads || return
 	t_probe downloads-pak --relay "$R" --timeout 10 --connect --download "$pakfile" "room:$code"
 	t_check "downloads: a relay player is refused a file from a renamed copy of the demo pak0 (by hash)" \
@@ -330,6 +336,18 @@ downloads_case() {
 	t_probe downloads-udp-id --timeout 10 --connect --download "$idfile" udp:127.0.0.1:27910
 	t_check "downloads: a plain UDP player still gets the file from the id-named pak" \
 		has "$probe_out" "^probe: download $idfile: sent, [0-9]+ bytes in the first chunk"
+	# the folder rules ignore case, as pak lookups (and Windows) do: "MAPS/" is "maps/"
+	t_probe downloads-udp-maps-pak --timeout 10 --connect --download MAPS/q2prot.bsp udp:127.0.0.1:27910
+	t_check "downloads: MAPS/q2prot.bsp (another case) is refused: maps never come from a numbered (protected) pak" \
+		has "$probe_out" "^probe: download MAPS/q2prot.bsp: refused$"
+	t_probe downloads-udp-maps-third --timeout 10 --connect --download maps/q2probe.bsp udp:127.0.0.1:27910
+	t_check "downloads: maps/q2probe.bsp from a third party's pak is sent while allow_download_maps is 1" \
+		has "$probe_out" "^probe: download maps/q2probe.bsp: sent, [0-9]+ bytes in the first chunk"
+	t_probe downloads-maps-off --timeout 10 --rcon "set allow_download_maps 0" udp:127.0.0.1:27910
+	t_probe downloads-udp-maps-off --timeout 10 --connect --download MAPS/q2probe.bsp udp:127.0.0.1:27910
+	t_check "downloads: with allow_download_maps 0, MAPS/q2probe.bsp (another case, a third party's pak) is refused" \
+		has "$probe_out" "^probe: download MAPS/q2probe.bsp: refused$"
+	t_probe downloads-maps-on --timeout 10 --rcon "set allow_download_maps 1" udp:127.0.0.1:27910
 	t_check "downloads: the server refused exactly the two id-pak files and the video and music file to the relay player" \
 		test "$(grep -ac '^Not sending' "$sd/out.txt")" = 4
 	stop_server downloads

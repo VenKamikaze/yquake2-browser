@@ -584,20 +584,22 @@ SV_BeginDownload_f(void)
 	}
 
 	/* hacked by zoid to allow more conrol over download
-	   first off, no .. or global allow check */
+	   first off, no .. or global allow check. The folder names are
+	   compared ignoring case: pak lookups (and a Windows host's file
+	   system) ignore it, so "MAPS/x.bsp" must not get past them. */
 	if (strstr(name, "..") || strstr(name, "\\") || strstr(name, ":") || !allow_download->value
 		/* leading dot is no good */
 		|| (*name == '.')
 		/* leading slash bad as well, must be in subdir */
 		|| (*name == '/')
 		/* next up, skin check */
-		|| ((strncmp(name, "players/", 8) == 0) && !allow_download_players->value)
+		|| ((Q_strncasecmp(name, "players/", 8) == 0) && !allow_download_players->value)
 		/* now models */
-		|| ((strncmp(name, "models/", 7) == 0) && !allow_download_models->value)
+		|| ((Q_strncasecmp(name, "models/", 7) == 0) && !allow_download_models->value)
 		/* now sounds */
-		|| ((strncmp(name, "sound/", 6) == 0) && !allow_download_sounds->value)
+		|| ((Q_strncasecmp(name, "sound/", 6) == 0) && !allow_download_sounds->value)
 		/* now maps (note special case for maps, must not be in pak) */
-		|| ((strncmp(name, "maps/", 5) == 0) && !allow_download_maps->value)
+		|| ((Q_strncasecmp(name, "maps/", 5) == 0) && !allow_download_maps->value)
 		/* MUST be in a subdirectory */
 		|| !strstr(name, "/"))
 	{
@@ -696,7 +698,7 @@ SV_BeginDownload_f(void)
 #endif
 	}
 
-	if (!sv_client->download || ((strncmp(name, "maps/", 5) == 0) && file_from_protected_pak))
+	if (!sv_client->download || ((Q_strncasecmp(name, "maps/", 5) == 0) && file_from_protected_pak))
 	{
 		Com_DPrintf("Couldn't download %s to %s\n", name, sv_client->name);
 

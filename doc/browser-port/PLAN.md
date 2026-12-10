@@ -2248,22 +2248,43 @@ sequential is safer.
     (`WITH_CURL=no WITH_OPENAL=no`; both optional, loaded at run time on
     Windows; a compile with them on was clean, nothing ships them).
   - `scripts/build-windows.sh` (`--no-vnet`, `--both`, `--server`,
-    `--addons`, `--no-zip`, `--clean`; `MINGW_CHOST=i686-w64-mingw32` for 32
-    bit) runs the Makefile as upstream's MinGW build, from trees of links in
-    `build-windows/{vnet,novnet}/` so the Linux `release/` is never touched,
-    builds the addons with their own Makefiles, and packs
-    `build-windows/dist/yquake2-windows-VERSION-ARCH[-novnet].zip` (programs,
-    `SDL3.dll`, `LICENSE`, `LICENSE.SDL3.txt`, `LICENSE.vnet` when vnet is
-    linked, `README.txt`, `SHA256SUMS`; no game data, refused by name and
-    header). CMake with SDL's toolchain file builds it too.
-  - Source changes: none were needed in the engine, the server, the client,
+    `--addons`, `--no-zip`, `--dev`, `--clean`;
+    `MINGW_CHOST=i686-w64-mingw32` for 32 bit) runs the Makefile as
+    upstream's MinGW build, from trees of links in
+    `build-windows/<chost>/{vnet,novnet}/` so the Linux `release/` is never
+    touched, builds the addons with their own Makefiles, and packs
+    `build-windows/<chost>/dist/yquake2-windows-VERSION-ARCH[-novnet].zip`
+    (programs, `SDL3.dll`, `LICENSE`, `LICENSE.SDL3.txt`, `LICENSE.vnet`
+    when vnet is linked, `README.txt`, `SHA256SUMS`; the addons' DLLs only
+    when `--addons` was given in that run; no game data, refused by name and
+    header). Next to the zips it writes the GPL's corresponding source,
+    `yquake2-windows-VERSION-src.tar.gz` (`git archive HEAD`, `ext/vnet`'s
+    sources, the addons' patched trees with `--addons`), which `README.txt`
+    names, with `SOURCE_URL` (empty by default) when set. A tree with
+    uncommitted changes is refused unless `--dev`, which marks the names and
+    `README.txt` "dev". SDL's checkout must be at the pinned commit of its
+    tag. Offline, without SDL or the addons, the script exits 77 (a SKIP in
+    `test-all.sh`); a failed build stays a failure. CMake with SDL's
+    toolchain file builds it too.
+  - Source changes for Windows: none were needed in the engine, the server, the client,
     the file system, the hashes, the shim or `windows/network.c` (the C4
     mirror compiled and ran as reviewed), and none in `ext/vnet`, whose C
     client builds for Windows as it is (Winsock, `rand_s`, `QueryPerformanceCounter`), clean
     with `-Wall -Wextra`. The Makefile got `WINDRES ?= windres` (the icon's
     resource compiler was a fixed `windres`) and a GCC version check that
     drops a `-win32` suffix (Debian's MinGW says `13-win32`, which made
-    `test` print "Illegal number").
+    `test` print "Illegal number"). That only silences the error: the check
+    still takes GCC 13 (`-dumpversion` says `13`) for older than 8.0, as
+    upstream's does with Linux's GCC, so `-Wno-format-truncation` stays off
+    there as here.
+  - Fix to upstream behaviour (found while reviewing the Windows server,
+    not Windows-only): `SV_BeginDownload_f` compared the `players/`,
+    `models/`, `sound/` and `maps/` folder names with case (`strncmp`),
+    while pak lookups ignore it, so `MAPS/x.bsp` got past
+    `allow_download_maps 0` and the rule that never sends a map from a
+    numbered pak. They now use `Q_strncasecmp`; the `downloads` case of
+    `tests/net/test-relay.sh` asks for `MAPS/...` in both situations and is
+    refused (both checks failed before the fix).
   - Warnings: none from any of it (Makefile and CMake, both variants, the
     32-bit Makefile build, the addons; the unit tests with `-Wextra
     -Werror`). The programs need `SDL3.dll` and Windows' own DLLs only.
@@ -2280,7 +2301,10 @@ sequential is safer.
   - Found under Wine (upstream behaviour, left alone): Windows' `q2ded`
     stops without a console (the test gives it a pseudo terminal), and its
     IPv6 socket fails (`getaddrinfo` of `::/128`). Wine 9.0's `wineserver`
-    aborts without `/run/user/UID` (the test creates it as root).
+    aborts without `/run/user/UID` (the test creates it as root, and
+    removes its server's socket directory at the end); a `wineserver`
+    started without `DISPLAY` made the client case fail now and then, so
+    that case restarts it first.
   - Not verified: Windows itself, real GPUs and sound, the launcher, the
     firewall, a Windows host on a real network, the 32-bit build at run time.
 

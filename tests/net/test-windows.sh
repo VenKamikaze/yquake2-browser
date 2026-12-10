@@ -14,21 +14,21 @@
 #                the shim over vnet's loopback with impairment, seeds 1-4), cross-compiled with
 #                MinGW-w64 (-Wall -Wextra -Werror) and run under Wine (skipped, said so, without
 #                MinGW-w64)
-#   plain        build-windows/vnet: q2ded.exe +map demo1 without a relay; q2probe joins over
+#   plain        WIN_DIR/vnet: q2ded.exe +map demo1 without a relay; q2probe joins over
 #                UDP 127.0.0.1:27910, loads the level (configstrings, baselines, begin) and gets
 #                its first frame; "rcon quit" ends q2ded.exe with status 0
-#   room         build-windows/vnet: q2ded.exe with net_relay_udp hosts a relay room; q2probe
+#   room         WIN_DIR/vnet: q2ded.exe with net_relay_udp hosts a relay room; q2probe
 #                joins it by the printed code, loads the level, and sends a 1304-byte rcon packet
 #                (two fragments, put together by the Windows server: it logs the whole line and
 #                answers); "rcon quit" through the room ends q2ded.exe with status 0
-#   client       build-windows/vnet: the client yquake2.exe (software renderer, no sound) under
+#   client       WIN_DIR/vnet: the client yquake2.exe (software renderer, no sound) under
 #                Xvfb joins a room the Linux q2ded (release/q2ded) hosts, with "connect room:CODE";
 #                the server sees it enter the game. Skipped, said so, without xvfb-run or
 #                release/q2ded
-#   addons       build-windows/vnet: for each of ctf, xatrix, rogue built (--addons), q2ded.exe
+#   addons       WIN_DIR/vnet: for each of ctf, xatrix, rogue built (--addons), q2ded.exe
 #                +set game NAME +map demo1 starts that game.dll and spawns the map (on the demo's
 #                baseq2 data); "rcon quit" ends it with status 0 (skipped, said so, when none is built)
-#   plain-novnet the plain case with build-windows/novnet (WITH_VNET=no); with net_relay_udp
+#   plain-novnet the plain case with WIN_DIR/novnet (WITH_VNET=no); with net_relay_udp
 #                set it still makes no room
 #
 # Needs Wine (64 bit), the build (scripts/build-windows.sh --both [--addons]), the demo data
@@ -36,7 +36,8 @@
 # Wine or the build it prints SKIPPED and exits 77. Each run makes a Wine prefix of its own in the
 # test's directory and stops its wineserver at the end. q2ded.exe gets a pseudo terminal
 # (script(1)): Windows' q2ded reads its console and stops when there is none; what it prints is
-# read from its qconsole.log (logfile 2). WIN_DIR (default <repo>/build-windows) is the build.
+# read from its qconsole.log (logfile 2). WIN_DIR (default <repo>/build-windows/x86_64-w64-mingw32) is
+# the build.
 # Exit status: 0 pass, 1 fail, 2 bad set-up, 77 skipped.
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -55,7 +56,7 @@ has() { grep -qaE -- "$2" "$1" 2>/dev/null; }
 # srv_has REGEX: q2ded.exe's log has a line matching REGEX (Windows writes it with CR LF)
 srv_has() { tr -d '\r' < "$srv_log" 2>/dev/null | grep -qaE -- "$1"; }
 
-win_dir="${WIN_DIR:-$root/build-windows}"
+win_dir="${WIN_DIR:-$root/build-windows/x86_64-w64-mingw32}"
 skip() { echo "SKIPPED $*"; exit 77; }
 command -v wine >/dev/null || skip "no Wine (apt-get install wine64)"
 command -v script >/dev/null || skip "no script(1) (util-linux)"
@@ -74,6 +75,7 @@ fi
 # falls back to /tmp (containers without a login session); the directory is what it expects.
 if [ ! -d "/run/user/$(id -u)" ]; then
 	if [ "$(id -u)" = 0 ]; then
+		t_note "creating /run/user/0 (Wine's wineserver needs it)"
 		mkdir -p -m 700 "/run/user/0"
 	else
 		skip "/run/user/$(id -u) is missing: Wine's wineserver needs it"
@@ -81,7 +83,16 @@ if [ ! -d "/run/user/$(id -u)" ]; then
 fi
 
 export WINEPREFIX="$t_tmp/wine" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
-wine_stop() { [ -d "$WINEPREFIX" ] && wineserver -k 2>/dev/null; wineserver -w 2>/dev/null; true; }
+# wine_stop: end this prefix's wineserver (and so every Windows process of it), and remove the
+# directory of its socket (/run/user/UID/wine/server-DEV-INODE of the prefix), which Wine keeps
+wine_stop() {
+	[ -d "$WINEPREFIX" ] || return 0
+	local sdir
+	sdir="/run/user/$(id -u)/wine/$(stat -c 'server-%d-%i' "$WINEPREFIX" | awk -F- '{printf "server-%x-%x", $2, $3}')"
+	wineserver -k 2>/dev/null; wineserver -w 2>/dev/null
+	rm -rf "$sdir"
+	true
+}
 trap 'wine_stop; t_cleanup' EXIT
 t_note "a Wine prefix ($(wine --version 2>/dev/null))"
 if ! wineboot -i > "$t_tmp/wineboot.txt" 2>&1; then
@@ -89,7 +100,7 @@ if ! wineboot -i > "$t_tmp/wineboot.txt" 2>&1; then
 fi
 data_win="$(winepath -w "$q2_data")"
 
-# win_q2ded NAME VARIANT ARGS...: q2ded.exe of build-windows/VARIANT under Wine, on a pseudo terminal;
+# win_q2ded NAME VARIANT ARGS...: q2ded.exe of WIN_DIR/VARIANT under Wine, on a pseudo terminal;
 # sets srv_pid and srv_log (its qconsole.log); its exit status goes to $t_tmp/NAME.status
 win_q2ded() {
 	local name="$1" variant="$2"; shift 2
@@ -214,6 +225,9 @@ client_case() {
 		t_note "client: skipped, it needs $q2ded_bin (scripts/build-native.sh) and xvfb-run"; return
 	fi
 	t_note "client: yquake2.exe (vnet) under Xvfb joins a room of the Linux q2ded"
+	# the wineserver of the earlier cases has no display (its desktop process started without
+	# one): yquake2.exe must start a new one under xvfb-run's DISPLAY, or it cannot open a window
+	wineserver -k 2>/dev/null; wineserver -w 2>/dev/null
 	t_start_relay
 	local R="127.0.0.1:$relay_port"
 	t_q2ded client-srv +set net_relay_udp "$R" "${server_args[@]}"
