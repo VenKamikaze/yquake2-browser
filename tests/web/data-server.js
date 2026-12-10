@@ -11,7 +11,7 @@
 // truncate: the connection dies half way through (content-length promised more); short: a whole, shorter body (a cut-off
 // file that arrived as if complete); flip: the same size with one byte changed; 404; slow: 1 MB steps, 25 ms apart;
 // 'status:403' (any code): that answer with a short text; 'redirect:URL': a 302 to URL. s.reqs: 'METHOD /path' of every
-// request; s.gets(url) counts the GETs of one path (a HEAD is not one).
+// request; s.etag[url] = '"x"' makes that path send an ETag; 'nohead': a HEAD gets 405; 'chunked': no Content-Length; s.gets(url) counts the GETs of one path (a HEAD is not one).
 'use strict';
 const http = require('http');
 const fs = require('fs');
@@ -29,7 +29,7 @@ async function dataServer(opts) {
     routes['/license.txt'] = fs.readFileSync(path.join(t.root, 'testdata', 'license.txt'));
   }
   if (opts.config !== undefined) { routes['/config.js'] = Buffer.from(opts.config); }
-  const mode = {}, log = [], reqs = [];
+  const mode = {}, log = [], reqs = [], etag = {};
   const server = http.createServer((req, res) => {
     const url = decodeURIComponent(req.url.split('?')[0]);
     log.push(url);
@@ -49,9 +49,19 @@ async function dataServer(opts) {
     if (typeof m === 'string' && m.startsWith('redirect:')) { res.writeHead(302, { Location: m.slice(9) }); res.end(); return; }
     const type = TYPES[path.extname(url)] || 'application/octet-stream';
     if (m === '404') { res.writeHead(404); res.end('gone'); return; }
+    if (m === 'nohead' && req.method === 'HEAD') { res.writeHead(405, { Allow: 'GET' }); res.end(); return; }
+    const hdr = { 'Content-Type': type, 'Cache-Control': 'no-store' };
+    if (etag[url]) { hdr.ETag = etag[url]; }
+    if (m === 'chunked') {    // no Content-Length: the body is as long as it turns out to be
+      res.writeHead(200, hdr);
+      let at = 0;
+      const step = () => { if (at >= body.length) { res.end(); return; } res.write(body.subarray(at, at + 65536)); at += 65536; setImmediate(step); };
+      step();
+      return;
+    }
     if (m === 'short') { body = body.subarray(0, Math.floor(body.length * 0.6)); }
     if (m === 'flip') { body = Buffer.from(body); body[Math.floor(body.length / 2)] ^= 0x55; }
-    res.writeHead(200, { 'Content-Type': type, 'Content-Length': body.length, 'Cache-Control': 'no-store' });
+    res.writeHead(200, Object.assign({ 'Content-Length': body.length }, hdr));
     if (m === 'truncate') {
       res.write(body.subarray(0, Math.floor(body.length / 2)), () => setTimeout(() => req.socket.destroy(), 50));
       return;
@@ -70,7 +80,7 @@ async function dataServer(opts) {
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   return {
-    server, mode, log, reqs, routes,
+    server, mode, log, reqs, routes, etag,
     base: `http://127.0.0.1:${server.address().port}/index.html`,
     count: (u) => log.filter((x) => x === u).length,
     gets: (u) => reqs.filter((x) => x === 'GET ' + u).length,

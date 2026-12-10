@@ -417,10 +417,10 @@
   // known, from content-length or while it arrives.
   function readBody(resp, progress, what, limit) {
     var total = +resp.headers.get('content-length') || 0;
-    if (limit && total > limit) { throw DataError('toobig', what + ' is ' + mb(total) + ', more than this page takes (' + mb(limit) + ').'); }
+    if (limit != null && total > limit) { throw DataError('toobig', what + ' is ' + mb(total) + ', more than this page takes (' + mb(limit) + ').'); }
     if (!resp.body || !resp.body.getReader) {
       return resp.arrayBuffer().then(function (b) {
-        if (limit && b.byteLength > limit) { throw DataError('toobig', what + ' is ' + mb(b.byteLength) + ', more than this page takes (' + mb(limit) + ').'); }
+        if (limit != null && b.byteLength > limit) { throw DataError('toobig', what + ' is ' + mb(b.byteLength) + ', more than this page takes (' + mb(limit) + ').'); }
         return new Uint8Array(b);
       });
     }
@@ -429,7 +429,7 @@
       return reader.read().then(function (r) {
         if (r.done) { return; }
         chunks.push(r.value); got += r.value.length;
-        if (limit && got > limit) { reader.cancel().catch(noop); throw DataError('toobig', what + ' is more than this page takes (' + mb(limit) + ').'); }
+        if (limit != null && got > limit) { reader.cancel().catch(noop); throw DataError('toobig', what + ' is more than this page takes (' + mb(limit) + ').'); }
         progress({ phase: 'download', done: got, total: total, text: what + ': ' + mb(got) + (total ? ' of ' + mb(total) : '') });
         return pump();
       });
@@ -790,7 +790,8 @@
 
   // Stores what in items is Quake II data. Resolves { stored: [{ path, size, what }], skipped (count), problems: [text] } or
   // rejects with a DataError (nothing stored for nopak0 / wrongfile / toobig).
-  function addFiles(items, hooks, progress, source) {
+  // undo (optional array): gets { path, prev } for every record written, prev being the record it replaced (or null).
+  function addFiles(items, hooks, progress, source, undo) {
     progress = progress || noop;
     source = source || 'upload';
     var plan = [], skipped = 0, skippedNames = [], problems = [];
@@ -799,6 +800,7 @@
     items.forEach(function (it) {
       var t = targetFor(it.rel, pickHasGameDir, modDirs);
       if (t.skip && t.problem) { if (problems.indexOf(t.problem) < 0) { problems.push(t.problem); } return; }
+      if (t.skip === 'a bad path') { var bp = it.rel + ' was skipped: a path with ".." in it (or a lone ".") is not used.'; if (problems.indexOf(bp) < 0) { problems.push(bp); } skipped++; return; }
       if (t.skip) { skipped++; if (skippedNames.length < 4) { skippedNames.push(it.rel.split('/').pop()); } return; }
       plan.push({ it: it, t: t });
     });
@@ -848,7 +850,7 @@
                 if (path === 'baseq2/pak0.pak') {
                   // never replace what is kept (the demo, an earlier pick) without the player asking
                   return getRecord(path, hooks).then(function (have) {
-                    if (have && have.source !== 'demo') {
+                    if (have && have.source !== 'demo' && !(source === 'link' && have.source === 'link')) {
                       problems.push(base + ' was not kept: baseq2/pak0.pak is already stored (from ' + (have.source === 'point320' ? 'the 3.20 files' : have.source === 'link' ? 'a link' : 'your files') +
                         ') and this one is not a pak0.pak the page knows. Use "Forget my game data" first if you want to replace it.');
                       return false;
@@ -870,9 +872,19 @@
             if (!ok) { return; }
             // lower case names: the game's data directory is case-sensitive, and installs differ in case
             path = path.replace(/^\/+/, '').toLowerCase();
-            return putRecord(path, bytes, source, hooks, hex ? { sha256: hex } : null).then(function () {
-              stored.push({ path: path, size: bytes.length, what: kind });
-            }, function (e) {
+            // a link never replaces what the player put there (an upload, the 3.20 files): the demo's and an earlier link's may go
+            return (source === 'link' ? getRecord(path, hooks) : Promise.resolve(null)).then(function (have) {
+              if (have && (have.source === 'upload' || have.source === 'point320')) {
+                problems.push(path + ' was not kept: you already have a ' + path + ' stored (from ' + (have.source === 'point320' ? 'the 3.20 files' : 'your own files') +
+                  '), and a link does not replace it. Use "Forget my game data" (or Remove, for a mod) first if you want the one from the link.');
+                return;
+              }
+              if (undo) { undo.push({ path: path, prev: have || null }); }
+              return putRecord(path, bytes, source, hooks, hex ? { sha256: hex } : null).then(function () {
+                stored.push({ path: path, size: bytes.length, what: kind });
+              });
+            }).catch(function (e) {
+              if (e && e.name === 'DataError') { throw e; }
               return storageError(e, 'these files (' + base + ' needs ' + mb(bytes.length) + ')').then(function (err) { err.stored = stored.slice(); throw err; });
             });
           });
@@ -942,15 +954,32 @@
 
   // ---- Files named by the page's address (?data=URL, repeatable) ---------------------------------------------
 
-  // Each data= value is a zip (or pk3) or one file (a .pak) on THIS site only. Nothing here reaches another site: the
-  // value is resolved against the page, its origin must be the page's, the request sends cookies to this origin only and
-  // follows no redirect, and the answer's own address is checked again. What arrives goes through addFiles like the
-  // player's own pick (zip-bomb limits, pak checks, placement, a mod's code asks before it runs) and is kept as source
-  // 'link'. The engine's id-pak rules are untouched: these files are never sent to relay players.
+  // Opt-in: a site accepts data= links only under the path prefixes config.js's dataLinks lists (the folder its web
+  // server restricts to the owner's network). Each data= value is a zip (or pk3) or one file (a .pak) on THIS site only,
+  // under such a prefix. Nothing here reaches another site: the value is resolved against the page, its origin must be
+  // the page's, the request sends cookies to this origin only and follows no redirect, and the answer's own address is
+  // checked again. What arrives goes through addFiles like the player's own pick (zip-bomb limits, pak checks, placement,
+  // a mod's code asks before it runs) and is kept as source 'link'; it never replaces a file the player put there. The
+  // engine's id-pak rules are untouched: these files are never sent to relay players.
   var MAX_LINKS = 16;
+  var PREFIX_OK = /^\/(?:[A-Za-z0-9_~!$&'()*+,;=:@-][A-Za-z0-9_.~!$&'()*+,;=:@-]*\/)+$/;
 
-  // value -> { url (absolute), name, shown } or throws a DataError('refused').
-  function resolveLink(value, base) {
+  // config.js's dataLinks -> { ok: [prefixes], bad: [notes] }. A prefix starts and ends with '/', has no empty, '.' or
+  // '..' part and no escapes; '/' alone (the whole site) is not accepted.
+  function linkPrefixes(list) {
+    var ok = [], bad = [];
+    if (list === undefined || list === null) { return { ok: ok, bad: bad }; }
+    if (!Array.isArray(list)) { return { ok: ok, bad: ['dataLinks must be a list of path prefixes such as [\'/files/\']'] }; }
+    list.forEach(function (p) {
+      if (typeof p === 'string' && p.length <= 200 && PREFIX_OK.test(p) && p.split('/').every(function (x) { return x !== '.' && x !== '..'; })) {
+        if (ok.indexOf(p) < 0) { ok.push(p); }
+      } else { bad.push('dataLinks entry ' + JSON.stringify(p) + ' ignored: it must start and end with "/", name a folder (not the whole site) and have no "..", "//" or % in it'); }
+    });
+    return { ok: ok, bad: bad };
+  }
+
+  // value -> { url (absolute), name, shown } or throws a DataError('refused'). prefixes: the allowed path prefixes.
+  function resolveLink(value, base, prefixes) {
     var raw = String(value).trim(), shown = '"' + (raw.length > 80 ? raw.slice(0, 77) + '...' : raw) + '"';
     var u;
     if (!raw) { throw DataError('refused', 'A data= link in the page address is empty.'); }
@@ -962,11 +991,17 @@
       throw DataError('refused', 'The data= link ' + shown + ' was refused because it points to another site (' + u.host + '). This page only fetches game files from the site it came from.');
     }
     if (u.username || u.password) { throw DataError('refused', 'The data= link ' + shown + ' was refused: it has a user name or password in it.'); }
+    // u.pathname has its "." and ".." parts resolved already. The prefix must match as written (an escaped letter does
+    // not count), and escapes of "/", "\" and "." are never accepted: a server may read them differently.
+    var allowed = (prefixes || []).filter(function (p) { return u.pathname.indexOf(p) === 0; });
+    if (!allowed.length || /%2f|%5c|%2e/i.test(u.pathname)) {
+      throw DataError('refused', 'The data= link ' + shown + ' was refused: this site takes data links only from ' + (prefixes && prefixes.length ? prefixes.join(' or ') : 'nowhere') + '.');
+    }
     var name = '';
     try { name = decodeURIComponent(u.pathname.split('/').pop() || ''); } catch (e) { name = ''; }
     if (!name || !/^[^\/\\\0]+$/.test(name)) { throw DataError('refused', 'The data= link ' + shown + ' has no file name in it (it should end in a .zip, .pk3 or .pak file name).'); }
     u.hash = '';
-    return { url: u.href, name: name, shown: shown };
+    return { url: u.href, path: u.pathname, name: name, shown: shown };
   }
 
   function linkProblem(status, shown) {
@@ -998,7 +1033,8 @@
     });
   }
 
-  // A HEAD: { size, etag, modified }, or null when there is no answer to compare.
+  // A HEAD: { size, etag, modified }, or null when there is no answer to compare (a server that does not do HEAD, 405:
+  // the file is then fetched with a GET as usual).
   function headLink(r, base) {
     return fetch(r.url, { method: 'HEAD', credentials: 'same-origin', redirect: 'error', cache: 'no-store' }).then(function (resp) {
       if (!resp.ok || (resp.url && new URL(resp.url).origin !== new URL(base).origin)) { return null; }
@@ -1006,13 +1042,17 @@
     }, function () { return null; });
   }
 
-  // Whether what was installed from this address is still all there and is the same file on the server (some validator
-  // must be there on both sides and agree).
+  // Whether what was installed from this address is still all there, unchanged in the browser's copy (size and SHA-256
+  // per path), and is the same file on the server (some validator must be there on both sides and agree).
   function linkCurrent(rec, files, head) {
-    if (!rec || !head || !rec.paths || !rec.paths.length) { return false; }
+    if (!rec || !head || !rec.info || !Object.keys(rec.info).length) { return false; }
     var have = {};
-    files.forEach(function (f) { have[f.path] = true; });
-    if (!rec.paths.every(function (p) { return have[p]; })) { return false; }
+    files.forEach(function (f) { have[f.path] = f; });
+    var same = Object.keys(rec.info).every(function (p) {
+      var f = have[p], i = rec.info[p];
+      return f && f.size === i.size && (!i.sha256 || f.sha256 === i.sha256) && f.source === 'link';
+    });
+    if (!same) { return false; }
     var compared = false;
     if (head.size && rec.size) { if (head.size !== rec.size) { return false; } compared = true; }
     if (head.etag && rec.etag) { if (head.etag !== rec.etag) { return false; } compared = true; }
@@ -1020,16 +1060,32 @@
     return compared;
   }
 
-  // values: the data= values of the page address; base: the page's address. Resolves { stored: [{ path, size, what }],
-  // fromCache, skipped, problems: [text] } or rejects with a DataError. Every value is checked before anything is
-  // fetched, and nothing is stored unless every file arrived: the page's data does not change by half.
-  function loadLinks(values, base, hooks, progress) {
+  // Puts back what a failed link install changed: what it wrote goes, what it replaced (the demo's or an earlier link's
+  // record) comes back.
+  function rollback(undo, hooks) {
+    return openStore(hooks).then(function (st) {
+      return undo.slice().reverse().reduce(function (p, u) {
+        return p.then(function () { delete written[u.path]; return u.prev ? st.put(u.prev) : st.del(u.path); });
+      }, Promise.resolve());
+    }).catch(function (e) { console.warn('could not undo a failed link install:', e); });
+  }
+
+  // values: the data= values of the page address; base: the page's address; opts: { prefixes (required: the allowed
+  // path prefixes, see linkPrefixes), limit (bytes, default 2 GB: per call, over all files) }. Resolves
+  // { stored: [{ path, size, what }], from: [path of each link], fromCache, skipped, problems: [text] } or rejects with a
+  // DataError. Every value is checked before anything is fetched. All or nothing: when the install fails part way (no
+  // room, no pak0.pak) what this call stored is removed again and an earlier demo or link file it replaced is put back.
+  function loadLinks(values, base, hooks, progress, opts) {
     progress = progress || noop;
+    opts = opts || {};
     base = base || String(window.location.href);
+    var cap = opts.limit != null ? opts.limit : MAX_UNPACKED;
     if (values.length > MAX_LINKS) { return Promise.reject(DataError('refused', 'The page address has ' + values.length + ' data= links; at most ' + MAX_LINKS + ' are used.')); }
     var rs, seen = {};
-    try { rs = values.map(function (v) { return resolveLink(v, base); }); } catch (e) { return Promise.reject(e); }
+    try { rs = values.map(function (v) { return resolveLink(v, base, opts.prefixes); }); } catch (e) { return Promise.reject(e); }
     rs = rs.filter(function (r) { if (seen[r.url]) { return false; } seen[r.url] = true; return true; });   // twice is once
+    var from = rs.map(function (r) { return r.path; });
+    var undo = [];
     return Promise.all([getMeta('links', hooks), list(hooks)]).then(function (m) {
       var meta = (m[0] && m[0].value) || {}, files = m[1];
       return Promise.all(rs.map(function (r) {
@@ -1037,26 +1093,43 @@
       })).then(function (cur) {
         if (cur.every(Boolean)) {
           var seenPath = {}, stored = [];
-          rs.forEach(function (r) { meta[r.url].paths.forEach(function (p) { if (!seenPath[p]) { seenPath[p] = 1; stored.push({ path: p, size: 0, what: 'already installed' }); } }); });
-          return { stored: stored, fromCache: true, skipped: 0, problems: [] };
+          rs.forEach(function (r) { Object.keys(meta[r.url].info).forEach(function (p) { if (!seenPath[p]) { seenPath[p] = 1; stored.push({ path: p, size: 0, what: 'already installed' }); } }); });
+          return { stored: stored, from: from, fromCache: true, skipped: 0, problems: [] };
         }
         var got = [], sum = 0;
         return rs.reduce(function (p, r, i) {
           return p.then(function () {
             progress({ phase: 'download', text: 'Fetching ' + r.name + ' (' + (i + 1) + ' of ' + rs.length + ')...' });
-            return fetchLink(r, base, progress, MAX_UNPACKED - sum).then(function (g) { sum += g.size; got.push({ r: r, g: g }); });
+            return fetchLink(r, base, progress, cap - sum).then(function (g) { sum += g.size; got.push({ r: r, g: g }); });
           });
         }, Promise.resolve()).then(function () {
           var exe = got.filter(function (x) { return /\.exe$/i.test(x.r.name); })[0];
           if (exe) { throw DataError('wrongfile', 'The data= link ' + exe.r.shown + ' is a program, not a zip or pak file.'); }
           return collect(got.map(function (x) { return new File([x.g.bytes], x.r.name); }), hooks, []);
         }).then(function (c) {
-          return addFiles(c.items, hooks, progress, 'link');
-        }).then(function (res) {
-          // each address's size and validators, and every path this call stored (a path forgotten later makes it stale)
-          var paths = res.stored.map(function (s) { return s.path; });
-          got.forEach(function (x) { meta[x.r.url] = { size: x.g.size, etag: x.g.etag, modified: x.g.modified, paths: paths }; });
-          return putMeta('links', meta, hooks).then(function () { return { stored: res.stored, fromCache: false, skipped: res.skipped, problems: res.problems }; });
+          return addFiles(c.items, hooks, progress, 'link', undo).then(function (res) {
+            // each address's size and validators, and size and SHA-256 of every path this call stored (a path changed
+            // later makes the address stale)
+            return list(hooks).then(function (now) {
+              var info = {};
+              res.stored.forEach(function (s) {
+                var f = now.filter(function (x) { return x.path === s.path; })[0];
+                info[s.path] = { size: f ? f.size : s.size, sha256: (f && f.sha256) || '' };
+              });
+              got.forEach(function (x) { meta[x.r.url] = { size: x.g.size, etag: x.g.etag, modified: x.g.modified, info: info }; });
+              return putMeta('links', meta, hooks);
+            }).then(function () { return { stored: res.stored, from: from, fromCache: false, skipped: res.skipped, problems: res.problems }; });
+          }).catch(function (e) {
+            // an error of the install itself: nothing of this call stays
+            return rollback(undo, hooks).then(function () {
+              if (e && e.name === 'DataError') {
+                e.message = e.message.replace(/ ?\(The other files you picked were kept\.\)/, '');
+                if (undo.length || (e.stored && e.stored.length)) { e.message += ' Nothing from the data link was kept.'; }
+                e.stored = [];
+              }
+              throw e;
+            });
+          });
         });
       });
     }).catch(function (e) {
@@ -1098,7 +1171,7 @@
   }
 
   window.Q2Data = {
-    loadDemo: loadDemo, loadLinks: loadLinks, resolveLink: resolveLink, MAX_LINKS: MAX_LINKS, addDemo: fromArchive, addFiles: addFiles, addPoint320: addPoint320, collect: collect, filesOfDrop: filesOfDrop,
+    loadDemo: loadDemo, loadLinks: loadLinks, resolveLink: resolveLink, linkPrefixes: linkPrefixes, MAX_LINKS: MAX_LINKS, addDemo: fromArchive, addFiles: addFiles, addPoint320: addPoint320, collect: collect, filesOfDrop: filesOfDrop,
     install: install, list: list, forgetAll: forgetAll, removeDir: removeDir, checkModule: checkModule, MAX_MODULE: MAX_MODULE, MOD_DIR: MOD_DIR, askPersistent: askPersistent, getRecord: getRecord,
     sha256: sha256, sha256js: sha256js, md5: md5, known: known, gameByContent: gameByContent, crc32: crc32, inspectPak: inspectPak, targetFor: targetFor, mb: mb, fmt: fmt,
     zip: { entries: zipEntries, extract: extract }, isVolatile: function () { return volatileStore; }, DataError: DataError, describe: describe,

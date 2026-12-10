@@ -15,6 +15,11 @@
 //   bad         a file that is not a pak, a zip, or a zip with no Quake II data in it: refused in words, page usable
 //   reload      a reload makes no second GET (one HEAD); a changed file is fetched again; a forgotten one is not fetched
 //   placement   a bare pak0.pak, a ctf/pak0.pak in a zip, a mod's pak and a pak0.pak that is nobody's: the upload rules
+//   optin       config.js's dataLinks: off, no request at all; on, only under the prefix however the address is written
+//   caps        a chunked body with no Content-Length over the limit; one limit for all links together
+//   validators  HEAD 405 falls back to GET; an ETag-only change; a kept file that changed
+//   replace     a link never replaces the player's own files; a failed install is undone
+//   layout      the zip recommended in data-hosting.md, a ../ entry skipped with a note
 //   consent     a zip with a mod's game.wasm: kept, and the page asks before the code runs
 //   beside      beside the demo, with ?join=, with the files= test hook
 'use strict';
@@ -26,7 +31,10 @@ const S = require('./standins.js');
 const { dataServer } = require('./data-server.js');
 
 const check = t.check;
-const UPLOAD_ONLY = "window.Q2_CONFIG = { data: {}, relay: '', testMode: false };\n";
+const UPLOAD_ONLY = "window.Q2_CONFIG = { data: {}, dataLinks: ['/files/'], relay: '', testMode: false };\n";
+const NO_OPTIN = "window.Q2_CONFIG = { data: {}, relay: '', testMode: false };\n";
+// the build's own config (with the demo), with the opt-in turned on as a private copy would
+const WITH_DEMO = fs.readFileSync(path.join(t.BUILD, 'config.js'), 'utf8').replace('dataLinks: []', "dataLinks: ['/files/']");
 const INSTALL = S.retailInstall();
 const BASE0 = INSTALL['Quake2/baseq2/pak0.pak'];
 const PAK1 = INSTALL['Quake2/baseq2/pak1.pak'];
@@ -72,9 +80,9 @@ const scenarios = {
       check(k.join() === 'baseq2/pak0.pak:link,baseq2/pak1.pak:link', `its two paks are kept, as the link's (${k.join()})`);
       check(await keptHash(o.page, 'baseq2/pak0.pak') === sha(BASE0) && await keptHash(o.page, 'baseq2/pak1.pak') === sha(PAK1), 'byte for byte');
       const x = await text(o.page);
-      check(/^Added baseq2\/pak0\.pak, baseq2\/pak1\.pak from this site\./.test(x.status) && /Added baseq2\/pak0\.pak, baseq2\/pak1\.pak from this site/.test(x.msg), `a notice says what was added ("${x.status}")`);
+      check(/^Added baseq2\/pak0\.pak, baseq2\/pak1\.pak from a data link \(\/files\/q2\.zip\)\./.test(x.status) && /Added baseq2\/pak0\.pak, baseq2\/pak1\.pak from a data link/.test(x.msg), `a notice says what was added ("${x.status}")`);
       check(await o.page.evaluate(() => !document.getElementById('start').hidden) && !x.err, 'the start button is there, no error');
-      check(/from a link to this site/.test(await o.page.evaluate(() => document.getElementById('datalist').textContent)), 'the panel lists them as from a link');
+      check(/from a data link/.test(await o.page.evaluate(() => document.getElementById('datalist').textContent)), 'the panel lists them as from a link');
       check(o.errors.length === 0, 'no page error', o.errors.join());
       // the test hooks give a look into the game's data directory (a link needs none of them)
       const o2 = await visit(browser, s, '?' + KNOBS + '&' + q('files/q2.zip'));
@@ -91,7 +99,7 @@ const scenarios = {
       check(await settled(o.page) === 'ready', 'two paks, one relative and one absolute same-origin address: ready');
       check((await kept(o.page)).join() === 'baseq2/pak0.pak:link,baseq2/pak1.pak:link', 'both kept in baseq2');
       check(s.gets('/files/pak0.pak') === 1 && s.gets('/files/pak1.pak') === 1, 'each fetched once');
-      check(/Added baseq2\/pak0\.pak, baseq2\/pak1\.pak from this site/.test((await text(o.page)).status), 'one notice for both');
+      check(/Added baseq2\/pak0\.pak, baseq2\/pak1\.pak from a data link/.test((await text(o.page)).status), 'one notice for both');
       const o2 = await visit(browser, s, '?' + q('./files/../files/pak0.pak#frag'));
       check(await settled(o2.page) === 'ready' && (await kept(o2.page)).join() === 'baseq2/pak0.pak:link', 'a ./ ../ address and a #fragment resolve against the page');
     } finally { await s.close(); }
@@ -157,7 +165,7 @@ const scenarios = {
   },
 
   async errors(browser) {
-    const s = await dataServer({ routes: Object.assign(files(), { '/files/forbidden.pak': Buffer.from('x'), '/files/huge.pak': Buffer.from('x') }) });
+    const s = await dataServer({ config: WITH_DEMO, routes: Object.assign(files(), { '/files/forbidden.pak': Buffer.from('x'), '/files/huge.pak': Buffer.from('x') }) });
     try {
       s.mode['/files/forbidden.pak'] = 'status:403';
       const ctx = await browser.newContext({ viewport: { width: 1000, height: 900 } });
@@ -181,9 +189,9 @@ const scenarios = {
         const real = window.fetch;
         window.fetch = (u, init) => (/huge\.pak/.test(String(u)) ? Promise.resolve(new Response('x', { status: 200, headers: { 'content-length': String(3 * 1024 * 1024 * 1024) } })) : real(u, init));
       });
-      const r = await o.page.evaluate(() => window.Q2Data.loadLinks(['files/huge.pak'], location.href, {}, () => {}).then(() => 'resolved', (e) => e.kind + ': ' + e.message));
+      const r = await o.page.evaluate(() => window.Q2Data.loadLinks(['files/huge.pak'], location.href, {}, () => {}, { prefixes: ['/files/'] }).then(() => 'resolved', (e) => e.kind + ': ' + e.message));
       check(/^toobig: The data= link "files\/huge\.pak": huge\.pak is 3072\.0 MB, more than this page takes \(2048\.0 MB\)/.test(r), `a file over the cap is refused before it is read (${r})`);
-      const r17 = await o.page.evaluate(() => window.Q2Data.loadLinks(Array.from({ length: 17 }, (_, i) => 'f' + i + '.pak'), location.href, {}, () => {}).then(() => 'resolved', (e) => e.kind));
+      const r17 = await o.page.evaluate(() => window.Q2Data.loadLinks(Array.from({ length: 17 }, (_, i) => 'f' + i + '.pak'), location.href, {}, () => {}, { prefixes: ['/files/'] }).then(() => 'resolved', (e) => e.kind));
       check(r17 === 'refused', 'and the count is capped in the library too');
       // network: the connection dies half way through the file
       await o.page.close();
@@ -345,6 +353,174 @@ const scenarios = {
     } finally { await s.close(); }
   },
 
+  async optin(browser) {
+    // off (no dataLinks, an empty list, only bad entries): the parameter is ignored, nothing is requested
+    for (const [what, cfg] of [['no dataLinks in config.js', NO_OPTIN], ['dataLinks: []', "window.Q2_CONFIG = { data: {}, dataLinks: [], relay: '', testMode: false };\n"],
+      ['only bad entries', "window.Q2_CONFIG = { data: {}, dataLinks: ['files', '/', '/files', '/a/../b/', '//x/', '/%66/', 5, null], relay: '', testMode: false };\n"]]) {
+      const s = await dataServer({ config: cfg, demo: false, routes: files() });
+      try {
+        const o = await visit(browser, s, '?' + q('files/pak0.pak') + '&' + q('/files/q2.zip'));
+        const logs = [];
+        o.page.on('console', (m) => logs.push(m.text()));
+        await o.page.reload();
+        check(await settled(o.page) === 'needdata', `${what}: the data= is ignored, the page asks for files as usual`);
+        check(s.reqs.filter((r) => /files/.test(r)).length === 0, `${what}: no request at all for the linked files (${s.reqs.filter((r) => /files/.test(r)).join()})`);
+        check(/does not accept data links/.test((await text(o.page)).status), 'a quiet status note says so');
+        check(logs.some((l) => /does not accept data links/.test(l)), 'and the console says so once');
+        await o.context.close();
+      } finally { await s.close(); }
+    }
+    // on: only under the prefix, however the address is written
+    const s = await dataServer({ config: UPLOAD_ONLY, demo: false, routes: Object.assign(files(), { '/other/x.pak': BASE0, '/filesx/pak0.pak': BASE0, '/files2/pak0.pak': BASE0 }) });
+    try {
+      const outside = ['other/x.pak', '/other/x.pak', '/files/../other/x.pak', '/files/%2e%2e/other/x.pak', '/files/%2E%2E/other/x.pak', '/%66iles/pak0.pak',
+        '/files/..%2fother/x.pak', '/files/..%5cother/x.pak', '/filesx/pak0.pak', '/files', '/files2/pak0.pak', '/./other/x.pak', '/files/.%2e/other/x.pak'];
+      for (const v of outside) {
+        const o = await visit(browser, s, '?' + q(v));
+        const st = await settled(o.page);
+        const x = await text(o.page);
+        check(st === 'needdata' && /this site takes data links only from \/files\//.test(x.err), `${v}: refused, not under /files/ ("${x.err.slice(0, 110)}")`);
+        await o.context.close();
+      }
+      check(s.reqs.filter((r) => /\.pak/.test(r)).length === 0, `none of them was requested (${s.reqs.filter((r) => /\.pak/.test(r)).join()})`);
+      const o = await visit(browser, s, '?' + q('/files/./pak0.pak'));
+      check(await settled(o.page) === 'ready' && s.gets('/files/pak0.pak') === 1, 'a dot segment that stays inside the prefix is fine');
+      await o.context.close();
+    } finally { await s.close(); }
+  },
+
+  async caps(browser) {
+    const BIG = Buffer.alloc(3 * 1024 * 1024, 7);
+    const s = await dataServer({ config: UPLOAD_ONLY, demo: false, routes: Object.assign(files(), {
+      '/files/big.pak': BIG, '/files/a.pak': Buffer.alloc(700000, 1), '/files/b.pak': Buffer.alloc(700000, 2),
+    }) });
+    try {
+      s.mode['/files/big.pak'] = 'chunked';
+      const o = await visit(browser, s, '');
+      await settled(o.page);
+      const run = (vals, limit) => o.page.evaluate(([v, l]) => window.Q2Data.loadLinks(v, location.href, {}, () => {}, { prefixes: ['/files/'], limit: l }).then(() => 'resolved', (e) => e.kind + ': ' + e.message), [vals, limit]);
+      let r = await run(['files/big.pak'], 1048576);
+      check(/^toobig: The data= link "files\/big\.pak": big\.pak is more than this page takes \(1\.00 MB\)/.test(r), `a chunked body with no Content-Length over the limit is cut off while it arrives (${r})`);
+      r = await run(['files/a.pak', 'files/b.pak'], 1048576);
+      check(/^toobig: The data= link "files\/b\.pak": b\.pak is 0\.67 MB, more than this page takes \(0\.33 MB\)/.test(r), `the limit is for all links together (${r})`);
+      check((await kept(o.page)).length === 0, 'nothing kept');
+      // the sum already used up: the next file gets limit 0, not "no limit"
+      r = await run(['files/a.pak', 'files/b.pak'], 700000);
+      check(/^toobig: .*b\.pak/.test(r), `with nothing left, a further file is refused too (${r})`);
+      await o.context.close();
+    } finally { await s.close(); }
+  },
+
+  async validators(browser) {
+    const s = await dataServer({ config: UPLOAD_ONLY, demo: false, routes: files() });
+    try {
+      // a server that does not answer HEAD (405): the file is fetched with a GET, as when nothing is known
+      s.mode['/files/q2.zip'] = 'nohead';
+      let o = await visit(browser, s, '?' + q('files/q2.zip'));
+      check(await settled(o.page) === 'ready', 'HEAD answered 405: ready');
+      await o.page.reload();
+      check(await settled(o.page) === 'ready' && s.gets('/files/q2.zip') === 2 && s.reqs.includes('HEAD /files/q2.zip'), 'a reload then falls back to a GET (the file is fetched again)');
+      await o.context.close();
+      // an ETag that changes while the size does not
+      s.etag['/files/pak0.pak'] = '"one"';
+      o = await visit(browser, s, '?' + q('files/pak0.pak'));
+      await settled(o.page);
+      await o.page.reload();
+      await settled(o.page);
+      check(s.gets('/files/pak0.pak') === 1, 'the same ETag and size: no second GET');
+      const other = Buffer.from(BASE0); other[200] ^= 0x55;
+      s.routes['/files/pak0.pak'] = other; s.etag['/files/pak0.pak'] = '"two"';
+      await o.page.reload();
+      await settled(o.page);
+      check(s.gets('/files/pak0.pak') === 2 && await keptHash(o.page, 'baseq2/pak0.pak') === sha(other), 'only the ETag changed (same size): fetched again, the new file is kept');
+      // a link file changed in the browser's copy by something else: fetched again (its SHA-256 no longer matches)
+      await o.page.evaluate(() => new Promise((res, rej) => {
+        const r = indexedDB.open('yq2-data');
+        r.onsuccess = () => {
+          const tx = r.result.transaction('files', 'readwrite'); const st = tx.objectStore('files');
+          st.get('baseq2/pak0.pak').onsuccess = (e) => { const rec = e.target.result; new Uint8Array(rec.bytes)[300] ^= 1; rec.sha256 = '0'.repeat(64); st.put(rec); };
+          tx.oncomplete = () => { r.result.close(); res(); }; tx.onerror = () => rej(tx.error);
+        };
+      }));
+      await o.page.reload();
+      await settled(o.page);
+      check(s.gets('/files/pak0.pak') === 3, 'a kept file that no longer matches what was installed: fetched again');
+      await o.context.close();
+    } finally { await s.close(); }
+  },
+
+  async replace(browser) {
+    const OTHER = S.makePak({ 'maps/base1.bsp': 71000, 'pics/colormap.pcx': 800 });
+    const SMALLA = S.makePak({ 'maps/base1.bsp': 5000, 'pics/colormap.pcx': 500 });
+    const SMALLB = S.makePak({ 'maps/base1.bsp': 6000, 'pics/colormap.pcx': 500 });
+    const HUGE = S.makePak({ 'maps/q2dm1.bsp': 150000 });
+    const s = await dataServer({ config: UPLOAD_ONLY, demo: false, routes: {
+      '/files/over.zip': S.makeZip({ 'baseq2/pak0.pak': OTHER, 'baseq2/pak1.pak': PAK1, 'mymod/pak0.pak': MODPAK }),
+      '/files/a.zip': S.makeZip({ 'baseq2/pak0.pak': SMALLA }),
+      '/files/b.zip': S.makeZip({ 'baseq2/pak0.pak': SMALLB, 'baseq2/pak1.pak': HUGE }),
+      '/files/pak1.pak': PAK1,
+    } });
+    try {
+      // a zip with folders does not replace the player's own files
+      let o = await visit(browser, s, '');
+      await settled(o.page);
+      const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'q2-datalink-'));
+      fs.writeFileSync(path.join(dir, 'pak0.pak'), BASE0);
+      try {
+        await o.page.setInputFiles('#fileinput', path.join(dir, 'pak0.pak'));
+        await o.page.waitForFunction(() => window.q2State === 'ready', null, { timeout: 30000 });
+      } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+      await o.page.close();
+      o = await visit(browser, s, '?' + q('files/over.zip'), o.context);
+      await settled(o.page);
+      const x = await text(o.page);
+      check(await keptHash(o.page, 'baseq2/pak0.pak') === sha(BASE0) && (await kept(o.page)).includes('baseq2/pak0.pak:upload'), 'a zip\'s baseq2/pak0.pak does not replace the player\'s uploaded pak0.pak');
+      check((await kept(o.page)).includes('baseq2/pak1.pak:link') && (await kept(o.page)).includes('mymod/pak0.pak:link'), 'the rest of the zip is added');
+      check(/baseq2\/pak0\.pak was not kept: you already have a baseq2\/pak0\.pak stored \(from your own files\)/.test(x.status) && /Forget my game data/.test(x.status), `and it says so, naming Forget ("${x.status.slice(0, 260)}")`);
+      // now an upload of pak1 would be protected too, and a link's own file may be replaced by a link
+      await o.context.close();
+
+      // a link replaces an earlier link's file; a failed install puts it back
+      o = await visit(browser, s, '?' + q('files/a.zip'));
+      await settled(o.page);
+      check(await keptHash(o.page, 'baseq2/pak0.pak') === sha(SMALLA), 'a small pak0 from a link');
+      await o.page.close();
+      o = await visit(browser, s, '?test=1&idb=quota&audio=dummy&nolock=1&' + q('files/b.zip'), o.context);
+      check(await settled(o.page) === 'ready', 'a link that fails for lack of room: the earlier data is still there and the page ready');
+      const e = (await text(o.page)).err;
+      check(/no room to keep/.test(e) && /Nothing from the data link was kept/.test(e) && !/were kept/.test(e), `the message is accurate ("${e.slice(0, 200)}")`);
+      check(await keptHash(o.page, 'baseq2/pak0.pak') === sha(SMALLA) && !(await kept(o.page)).includes('baseq2/pak1.pak:link'), 'the failed install is undone: the earlier link\'s pak0 is back, no pak1');
+      await o.context.close();
+
+      // no pak0.pak anywhere (pak1 alone on an upload-only site): nothing stays, and the words are right
+      o = await visit(browser, s, '?' + q('files/pak1.pak'));
+      check(await settled(o.page) === 'needdata', 'pak1.pak alone: still asks for pak0');
+      const e2 = (await text(o.page)).err;
+      check(/No pak0\.pak was found/.test(e2) && /Nothing from the data link was kept/.test(e2) && !/were kept/.test(e2), `... in words ("${e2.slice(0, 200)}")`);
+      check((await kept(o.page)).length === 0, 'nothing is kept');
+      await o.context.close();
+    } finally { await s.close(); }
+  },
+
+  async layout(browser) {
+    // the layout recommended in data-hosting.md: built from the folder above, stored with zip -0
+    const BAD = S.makePak({ 'maps/evil.bsp': 3000, 'pics/colormap.pcx': 100 });
+    const zip = S.makeZip({
+      'baseq2/pak0.pak': BASE0, 'baseq2/pak1.pak': PAK1, 'baseq2/pak2.pak': S.makePak({ 'sound/a.wav': 2000 }),
+      'ctf/pak0.pak': CTF0, '../ctf/pak0.pak': BAD,
+    }, { store: true });
+    const s = await dataServer({ config: UPLOAD_ONLY, demo: false, routes: { '/files/quake2.zip': zip } });
+    try {
+      const o = await visit(browser, s, '?' + q('files/quake2.zip'));
+      check(await settled(o.page) === 'ready', 'the recommended zip: ready');
+      check((await kept(o.page)).join() === 'baseq2/pak0.pak:link,baseq2/pak1.pak:link,baseq2/pak2.pak:link,ctf/pak0.pak:link', `all four paks are where they belong (${(await kept(o.page)).join()})`);
+      check(await keptHash(o.page, 'ctf/pak0.pak') === sha(CTF0), 'ctf/pak0.pak is the real one, not the ../ctf/pak0.pak entry');
+      const x = await text(o.page);
+      check(/\.\.\/ctf\/pak0\.pak was skipped: a path with "\.\." in it/.test(x.status), `the ../ entry is skipped with a visible note ("${x.status.slice(-150)}")`);
+      await o.context.close();
+    } finally { await s.close(); }
+  },
+
   async consent(browser) {
     const s = await dataServer({ config: UPLOAD_ONLY, demo: false, routes: {
       '/files/pak0.pak': BASE0,
@@ -371,7 +547,7 @@ const scenarios = {
 
   async beside(browser) {
     // the demo, and a link: the link's data is added alongside it
-    const s = await dataServer({ routes: files() });
+    const s = await dataServer({ config: WITH_DEMO, routes: files() });
     try {
       const ctfzip = S.makeZip({ 'ctf/pak0.pak': CTF0 });
       s.routes['/files/ctf.zip'] = ctfzip;
@@ -402,12 +578,12 @@ const scenarios = {
       await o.context.close();
     } finally { await s.close(); }
     // the files= test hook stays as it is, and a link works beside it
-    const p = await dataServer({ demo: false, routes: files(), config: "window.Q2_CONFIG = { data: { files: [ { url: 'files/pak0.pak', path: 'baseq2/pak0.pak' } ] }, relay: '', testMode: false };\n" });
+    const p = await dataServer({ demo: false, routes: files(), config: "window.Q2_CONFIG = { dataLinks: ['/files/'], data: { files: [ { url: 'files/pak0.pak', path: 'baseq2/pak0.pak' } ] }, relay: '', testMode: false };\n" });
     try {
-      const o = await visit(browser, p, '?test=1&audio=dummy&nolock=1&files=/files/pak0.pak=baseq2/pak0.pak&' + q('files/pak1.pak'));
+      const o = await visit(browser, p, '?test=1&audio=dummy&nolock=1&files=/files/pak0.pak=baseq2/pak0.pak&' + q('files/q2.zip'));
       check(await settled(o.page) === 'ready', 'files= and data= together: ready');
       check(await fsHash(o.page, '/q2/baseq2/pak0.pak') === sha(BASE0) && await fsHash(o.page, '/q2/baseq2/pak1.pak') === sha(PAK1), 'both are in the data directory');
-      check((await kept(o.page)).join() === 'baseq2/pak1.pak:link', 'the hook\'s file is not kept, the link\'s is');
+      check((await kept(o.page)).join() === 'baseq2/pak0.pak:link,baseq2/pak1.pak:link', 'the hook\'s file is not kept; the link\'s files are (a link adding only a pak1 would be refused here: the hook\'s pak0 is not in the store)');
       await o.context.close();
       const o2 = await visit(browser, p, '?test=1&audio=dummy&nolock=1&files=/files/pak0.pak=baseq2/pak0.pak');
       check(await settled(o2.page) === 'ready' && (await kept(o2.page)).length === 0, 'files= alone: as before, nothing kept');

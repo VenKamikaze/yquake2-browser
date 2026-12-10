@@ -89,7 +89,21 @@ program code. See `playing-online.md` ("Both players need the same game") and `c
 
 For a copy of the page that only you and your household use. You own Quake II, its files sit on the same web server as
 the page, and the web server only lets your local network read them. A link to the page then makes each visitor's browser
-fetch the files itself, once; nothing else is needed on the page.
+fetch the files itself, once.
+
+**Turn it on (it is off by default).** A page ignores `data=` unless its `config.js` lists the folders it accepts links
+from. Add one line to the `config.js` in the served folder, naming the folder your web server restricts to your network
+(below):
+
+```js
+dataLinks: ['/files/'],
+```
+
+Each prefix starts and ends with `/` and names a folder (not `/`, the whole site); a bad entry is ignored with a note in
+the browser console. With no `dataLinks` (or an empty list) the page does not fetch anything for a `data=` link: it
+prints one console note and says in its status line that this site does not accept data links. This matters on a public
+site: without the opt-in, anyone could send a visitor a link to any file the site serves (an upload folder, say) and have
+it installed into that visitor's game.
 
 **The link.** Add one `data=` parameter per file to the page address. It can be repeated (at most 16). Each value is a
 `.zip` (or `.pk3`) archive or a single file such as a `.pak`:
@@ -102,62 +116,82 @@ https://game.example.org/index.html?data=files/pak0.pak&data=files/pak1.pak
 A relative value (`files/pak0.pak`) is read against the page's address. In a hand-written link, encode `?`, `&`, `#`
 and `%` inside a value (`encodeURIComponent`); plain paths need nothing.
 
-**Same site only.** The page refuses a value unless it is an `http` or `https` address on the very same origin as the page
-(same scheme, host and port), says so in plain words, and fetches nothing. A link cannot make the page load files from
-another site, and an address that redirects is not followed (not even to a place on the same site: give the final
-address), so a redirect cannot lead the page elsewhere either. Cookies go only to this site. A link has no way to name
-where a file goes; that is decided as for an upload (below).
+**Same site, under a listed folder only.** The page refuses a value unless it is an `http` or `https` address on the very
+same origin as the page (same scheme, host and port) whose path, after `.` and `..` are resolved, starts with one of the
+`dataLinks` prefixes as written (`/%66iles/` does not count as `/files/`, and `%2e`, `%2f` and `%5c` in the path are
+never accepted). It says so in plain words and fetches nothing. A link cannot make the page load files from another site,
+and an address that redirects is not followed (not even to a place on the same site: give the final address), so a
+redirect cannot lead the page elsewhere either. Cookies go only to this site. A link has no way to name where a file goes;
+that is decided as for an upload (below).
 
-**What happens to the files.** They are handled exactly as if the visitor had picked them in "Use your own Quake II
-files": a zip is unpacked with the same size limits (a zip that claims to hold more than the page will unpack is refused),
-a `.pak` is checked, and each file goes where an uploaded one would go. A zip with `baseq2/pak0.pak` and `ctf/pak0.pak`
-in it keeps those places; a bare `pak0.pak` is recognised by what it holds (the base game's, or CTF's, and so on) and
-a bare `pak1.pak` or `pak2.pak` goes to `baseq2`; a mod's `pak0.pak` never replaces the base game's. They are kept in the
-visitor's browser (shown as "from a link to this site"), and the demo, if the site offers it, stays beside them. A mod's
-`game.wasm` inside a zip still asks the visitor before it runs (`playing-online.md`, "Mods with their own program code").
-As with an upload, these files are never sent to other players in an online game (`playing-online.md`, "Both players
-need the same game"). The page shows what was added ("Added baseq2/pak0.pak, baseq2/pak1.pak from this site") and asks
-nothing first: the link is on your own page and points at your own site.
+**What happens to the files.** They are handled as if the visitor had picked them in "Use your own Quake II files": a zip
+is unpacked with the same size limits (a zip that claims to hold more than the page will unpack is refused), a `.pak` is
+checked, and each file goes where an uploaded one would go. A zip with `baseq2/pak0.pak` and `ctf/pak0.pak` in it keeps
+those places; a bare `pak0.pak` is recognised by what it holds (the base game's, CTF's and so on) and a bare `pak1.pak` or
+`pak2.pak` goes to `baseq2`; a mod's `pak0.pak` never replaces the base game's. One difference: **a link never replaces a
+file the visitor put there themselves** (an upload or the 3.20 files). Such a file is left alone and the notice says so
+and names "Forget my game data" (or Remove, for a mod). The demo's files and an earlier link's files may be replaced. The
+install is all or nothing: if it fails part way (no room, no `pak0.pak` anywhere), what it stored is removed again and an
+earlier demo or link file it replaced is put back, and the message says that nothing was kept.
+
+The files are kept in the visitor's browser (shown as "from a data link"), and the demo, if the site offers it, stays
+beside them. A mod's `game.wasm` inside a zip still asks the visitor before it runs (`playing-online.md`, "Mods with their
+own program code"). As with an upload, these files are never sent to other players in an online game (`playing-online.md`,
+"Both players need the same game"). The page shows what was added ("Added baseq2/pak0.pak, baseq2/pak1.pak from a data
+link (/files/q2.zip)") and asks nothing first: the folder is one you named, on your own site.
+
+**Making the zip.** An entry whose path contains `..` is skipped (and named in the notice), so build the zip from the
+folder *above* the game folders, with the paths inside it as the game wants them, stored without compression (the paks are
+compressed already):
+
+```
+cd /path/to/Quake2
+zip -0 -r /var/www/quake2/files/quake2.zip baseq2/pak0.pak baseq2/pak1.pak baseq2/pak2.pak ctf/pak0.pak
+# and xatrix/pak0.pak, rogue/pak0.pak if you own them
+```
+
+then link to `?data=files/quake2.zip`. Do not zip with `../ctf/pak0.pak`-style paths.
 
 **Fetched once.** The next visit asks the server only for the file's header (a `HEAD` request) and compares its size
-(and `ETag` or `Last-Modified` where the server sends them) with what it installed from that address; if they match and
-the files are still kept, nothing is downloaded. A changed file is fetched again. "Forget my game data" removes the
-files and reloads the page without the `data=` parameters, so they do not come straight back.
+(and `ETag` or `Last-Modified` where the server sends them) with what it installed from that address, and checks that the
+kept files are still the ones it installed (size and SHA-256); if all match nothing is downloaded. A changed file is
+fetched again, as is the file of a server that does not answer `HEAD`. "Forget my game data" (and Remove, for a mod)
+reloads the page without the `data=` parameters, so the files do not come straight back.
 
 **If it fails**, the page says why, in words (not found, refused by the web server, redirected, too big, not a zip or pak,
 the network) and carries on with the demo or whatever data the browser already has. A visitor outside your network gets
 the web server's 403 and the same message.
 
-**Restricting the files to your network is the web server's job, not the page's.** Registered game data must never be
-served publicly: id Software's licence does not allow it, and the page cannot enforce who may fetch a file. Put the
-files in a folder of their own and let only your addresses read it. The page itself can stay public or not, as you
-choose; a visitor from outside simply gets the 403.
+**Restricting the files to your network is the web server's job, not the page's, and the `dataLinks` folder must be that
+restricted folder.** Registered game data must never be served publicly: id Software's licence does not allow it, and the
+page cannot enforce who may fetch a file. Put the files in a folder of their own and let only your addresses read it. The
+page itself can stay public or not, as you choose; a visitor from outside simply gets the 403.
 
-Apache 2.4, in the site's virtual host (the files are in `files/` below the page's folder, say
-`/var/www/quake2/files`; see `deploy.md`, "Apache"):
+Apache 2.4. Put the restriction in a top-level `<Directory>` (as the deploy guide's `<Directory "/var/www/quake2">` grant
+for certbot is), next to that grant, so that it holds for every virtual host that serves the folder; the files are in
+`files/` below the page's folder, say `/var/www/quake2/files`:
 
 ```apache
-<Location "/files">
-    # Only these networks (and this machine) may read the registered files. A <Location> is applied after the site's
-    # <Directory>, so this replaces its "Require all granted" for this path.
+<Directory "/var/www/quake2/files">
+    # Only these networks (and this machine) may read the registered files. A more specific <Directory> is applied after
+    # the broader one's "Require all granted", and replaces it.
     Require ip 192.168.0.0/16 10.0.0.0/8
     Require ip 127.0.0.1 ::1
-</Location>
-
-<Directory "/var/www/quake2/files">
-    # No directory listing of the files (Options is not allowed in <Location>).
+    # No directory listing of the files.
     Options -Indexes
 </Directory>
 ```
 
 Behind a reverse proxy the address Apache sees is the proxy's, so restrict at the proxy instead, or use
-`RemoteIPHeader` with `RemoteIPInternalProxy`. Check from outside your network that `curl -I https://game.example.org/files/pak0.pak`
-answers 403.
+`RemoteIPHeader` with `RemoteIPInternalProxy`. Check from outside your network that
+`curl -I https://game.example.org/files/pak0.pak` answers 403. (Checked by hand with an unprivileged Apache: 200 from
+127.0.0.1, 403 from 127.0.0.2; not part of `tests/deploy`.)
 
-nginx, in the server block:
+nginx, in the server block (`^~` so that a regular-expression location, such as one for static files, cannot take the
+folder over):
 
 ```nginx
-location /files/ {
+location ^~ /files/ {
     allow 192.168.0.0/16;
     allow 10.0.0.0/8;
     allow 127.0.0.1;
@@ -168,7 +202,7 @@ location /files/ {
 ```
 
 Adjust the networks to yours. Do not put registered data in the folder of a page that other people use without this
-restriction, and do not list it in `config.js` (`data.demo` is for id's demo only).
+restriction, and do not list it in `config.js`'s `data.demo` (that is for id's demo only).
 
 ## Addon game modules
 

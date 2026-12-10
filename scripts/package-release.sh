@@ -98,6 +98,7 @@ const win = {};
 vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), { window: win }, { timeout: 2000 });
 const c = win.Q2_CONFIG;
 if (!c || c.relay !== "") { console.error("web/config.js must ship with relay: \x27\x27 (no relay is ever built in); it sets " + JSON.stringify(c && c.relay)); process.exit(1); }
+if (c.dataLinks !== undefined && !(Array.isArray(c.dataLinks) && c.dataLinks.length === 0)) { console.error("web/config.js must ship with dataLinks: [] (data links are a private copy\x27s own opt-in); it sets " + JSON.stringify(c.dataLinks)); process.exit(1); }
 if (c.testMode !== false) { console.error("web/config.js must ship with testMode: false; it sets " + JSON.stringify(c.testMode)); process.exit(1); }
 ' "$site/config.js" || exit 1
 

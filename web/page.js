@@ -462,8 +462,15 @@
   function linkStep() {
     var values = params.getAll('data');
     if (!values.length) { return Promise.resolve({ text: '', error: false }); }
+    // opt-in: only under the path prefixes config.js's dataLinks lists (data-hosting.md)
+    var pf = Q2Data.linkPrefixes(CONFIG.dataLinks);
+    pf.bad.forEach(function (n) { console.warn('config.js: ' + n); });
+    if (!pf.ok.length) {
+      console.info('This site does not accept data links (config.js has no dataLinks): the data= in the address is ignored.');
+      return Promise.resolve({ text: 'This site does not accept data links, so the data= in the address was ignored.', error: false });
+    }
     showStatus('Fetching the game files named by the page address...');
-    return Q2DataUI.links(values, showProgress);
+    return Q2DataUI.links(values, showProgress, pf.ok);
   }
 
   // A path below the data directory: no '..', no empty parts.

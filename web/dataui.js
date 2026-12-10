@@ -54,7 +54,7 @@
 
   // ---- What is kept ------------------------------------------------------------------------------------------
 
-  var SOURCES = { demo: 'the demo', upload: 'your files', link: 'a link to this site', point320: 'the 3.20 point release' };
+  var SOURCES = { demo: 'the demo', upload: 'your files', link: 'a data link', point320: 'the 3.20 point release' };
   function known(path, size) {
     var paks = window.Q2_PAKS || [];
     for (var i = 0; i < paks.length; i++) { if (paks[i].path === path && paks[i].size === size) { return paks[i].game; } }
@@ -156,6 +156,7 @@
     D.removeDir(dir, cfg.hooks).then(function (gone) {
       if (hex && window.Q2Mods) { Q2Mods.forget(hex); }
       if (cfg.removed) { cfg.removed(dir); }
+      dropDataParams();       // or a reload would install it again from the link
       say('Removed the mod ' + dir + ' (' + gone.length + (gone.length === 1 ? ' file' : ' files') + ') and its permission to run.');
       window.q2Data.last = { ok: true, kind: 'removed', text: dir };
     }, fail).then(function () { setBusy(false); return refresh(); }).then(function () { window.q2Data.seq++; });
@@ -300,10 +301,7 @@
       D.forgetAll(cfg.hooks).then(function () {
         window.q2Data.forgotten = true;
         // a link in the address would put the files straight back: forgetting means forgetting
-        try {
-          var u = new URL(location.href);
-          if (u.searchParams.has('data')) { u.searchParams.delete('data'); history.replaceState(null, '', u.pathname + u.search + u.hash); }
-        } catch (e) { /* the reload then keeps the address */ }
+        dropDataParams();
         location.reload();
       }, function (e) { fail(e); setBusy(false); });
     });
@@ -335,21 +333,33 @@
   // The page address's data=URL links (web/data.js loadLinks: this site only), at page start, after the demo and before the
   // kept files go into the game. Never rejects: resolves { text, error } for the page's status line; the panel says it too.
   // also: a function for the page's own progress line.
-  function fromLinks(values, also) {
+  // The page's address without its data= links (after "Forget" or removing a mod: a reload must not put the files back).
+  function dropDataParams() {
+    try {
+      var u = new URL(location.href);
+      if (u.searchParams.has('data')) { u.searchParams.delete('data'); history.replaceState(null, '', u.pathname + u.search + u.hash); }
+    } catch (e) { /* the address stays */ }
+  }
+
+  function fromLinks(values, also, prefixes) {
     clearMessages();
     setBusy(true);
     var text = '', error = false;
-    return D.loadLinks(values, location.href, cfg.hooks, function (p) { progress(p); if (also) { also(p); } }).then(function (r) {
+    return D.loadLinks(values, location.href, cfg.hooks, function (p) { progress(p); if (also) { also(p); } }, { prefixes: prefixes }).then(function (r) {
       say('');
       if (r.fromCache) {
         text = 'The game files from the link in the page address are already installed.';
       } else {
         var names = r.stored.map(function (s) { return s.path; });
-        text = names.length ? 'Added ' + names.slice(0, 6).join(', ') + (names.length > 6 ? ' and ' + (names.length - 6) + ' more' : '') + ' from this site.' : 'Nothing was added from the link in the page address.';
+        text = names.length ? 'Added ' + names.slice(0, 6).join(', ') + (names.length > 6 ? ' and ' + (names.length - 6) + ' more' : '') + ' from a data link (' + r.from.join(', ') + ').' : 'Nothing was added from the link in the page address.';
         if (r.skipped) { text += ' ' + r.skipped + ' other file' + (r.skipped === 1 ? ' was' : 's were') + ' left out (not game data).'; }
         if (r.problems && r.problems.length) { text += ' Not used: ' + r.problems.join(' '); }
       }
+      // the page's status line says it too (page.js): only that one is read out
+      var dm = $('datamsg');
+      dm.setAttribute('aria-live', 'off');
       say(text);
+      setTimeout(function () { dm.setAttribute('aria-live', 'polite'); }, 1000);
       window.q2Data.last = { ok: true, kind: 'link', text: text };
     }, function (e) {
       say('');

@@ -2315,19 +2315,35 @@ sequential is safer.
 - **Decision (user):** URL parameter, repeatable, zip or single files, LAN-restricted by the host's web server. The
   user hosts a private copy on their LAN and serves their registered files from the same web server; Apache limits that
   path to the LAN. The page link makes the visitor's browser fetch them.
-- **As built:** `web/data.js` `loadLinks` (and `resolveLink`), called from `web/page.js` after the demo (or the `files=`
-  hook's files) and before the kept files are written into the game's data directory; `web/dataui.js` `links()` shows
-  progress and the notice. Same origin only (resolved against the page; `fetch` with `credentials: 'same-origin'` and
-  `redirect: 'error'`, then `response.url` is checked again), http(s) only, at most 16 values, each file and the sum
-  under the upload's cap (2 GB). The bytes go through `collect` and `addFiles` (zip-bomb limits, pak checks, placement,
-  the C8b consent for a mod's `game.wasm`), source `'link'`; the id-pak rules are untouched. Every value is checked
-  before anything is fetched and nothing is stored unless every file arrived. A record `meta 'links'` (size, ETag,
-  Last-Modified, stored paths per address) lets a reload make only a HEAD; any mismatch or a missing file fetches again.
-  "Forget my game data" reloads without `data=`. Not done: `data=URL=PATH` (a `=` can be part of a URL's query, so it is
-  ambiguous; a zip with folders places files already), and no confirmation dialog (the link is the visitor's own page
-  and same-origin is the guard; a mod's code keeps its C8b question).
+- **Opt-in (review of C11).** Same-origin alone let a crafted link on a public site install any file the site serves
+  (an upload folder: it replaced a player's pak0, a planted pak can override `default.cfg`, run a mod and raise the
+  consent prompt unasked, fill storage, reach the C parsers). So `config.js` has `dataLinks: []` (off; the shipped
+  template keeps it, and `scripts/package-release.sh` refuses a package whose template sets it, as it does a relay).
+  A private copy lists path prefixes (`['/files/']`: start and end with `/`, a folder, not `/`); the normalised
+  `u.pathname` must start with one as written, and `%2e`, `%2f`, `%5c` in it are refused. With none, `data=` is ignored:
+  no request, one console note, a quiet status note.
+- **As built:** `web/data.js` `loadLinks` / `resolveLink` / `linkPrefixes`, called from `web/page.js` `linkStep` after the
+  demo (or the `files=` hook's files) and before the kept files are written into the game's data directory;
+  `web/dataui.js` `links()` shows progress and the notice. Same origin only (resolved against the page; `fetch` with
+  `credentials: 'same-origin'` and `redirect: 'error'`, then `response.url` is checked again), http(s) only, at most 16
+  values, one cap (2 GB) over all files (`readBody` also cuts a body with no Content-Length while it streams). The
+  bytes go through `collect` and `addFiles` (zip-bomb limits, pak checks, placement, the C8b consent for a mod's
+  `game.wasm`), source `'link'`; the id-pak rules are untouched. **A link never replaces a record whose source is
+  `upload` or `point320`** (any path, zips with folders included): refused with a message naming Forget or Remove; the
+  demo's and an earlier link's records may be replaced. Every value is checked before anything is fetched. **The install
+  is all or nothing:** `addFiles` records each write (`undo`); on any failure (quota, no pak0.pak, storage) the call's
+  records are deleted and a replaced demo or link record is put back, and the message ends "Nothing from the data link
+  was kept." (An earlier version left the files stored with no meta record and said "The other files you picked were
+  kept"; a `?data=pak1.pak` on an upload-only site refetched and failed on every load.) The `meta 'links'` record keeps
+  per address the size, ETag, Last-Modified and per stored path the size and SHA-256; a reload makes only a HEAD and
+  skips the download when the validators agree and every kept file still matches; anything else (a 405 for HEAD
+  included) fetches again. "Forget my game data" and Remove (a mod) reload without `data=`. Entries with `..` are skipped
+  and named in the notice. Not done: `data=URL=PATH` (a `=` can be part of a URL's query, so it is ambiguous; a zip with
+  folders places files already), and no confirmation dialog (the opt-in folder is the owner's own; a mod's code keeps its
+  C8b question).
 - **Restricting the path is the host's job** (`data-hosting.md`, "A private copy with your own registered files": Apache
-  `<Location>` with `Require ip`, nginx `allow`/`deny`). Registered data must never be served publicly.
+  top-level `<Directory>` with `Require ip`, nginx `^~` `allow`/`deny`; the Apache 403 from a non-allowed address was
+  checked by hand). Registered data must never be served publicly.
 - **Tests:** `tests/web/datalink.js` (`scripts/test-all.sh` step `web-datalink`).
 
 ## 4. Testing resources and conventions

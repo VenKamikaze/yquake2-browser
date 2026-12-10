@@ -13,12 +13,19 @@
 //               origin), license is the licence file next to it, shown to the player. Leave demo out for a site that offers
 //               uploads only. Only id Software's demo may be offered for download (doc/browser-port/PLAN.md, D14).
 //               files: a plain list of { url, path } instead of the archive, for development (nothing is checked or kept).
-//               Private copies: a link to the page with ?data=URL (repeatable, at most 16; a zip, pk3 or single file such as
-//               a .pak, on THIS site only: relative or same-origin http(s), no redirects) makes the visitor's browser fetch
-//               the owner's own registered files from the same web server, once. They are installed like the player's own
-//               upload (kept in the browser, never sent to relay players), the demo stays beside them, and nothing needs
-//               to be set here. The web server must restrict that path to the owner's network: registered data must never
-//               be served publicly (doc/browser-port/data-hosting.md, "A private copy with your own registered files").
+//               Private copies, opt-in: dataLinks (below) lets a link to the page with ?data=URL make the visitor's browser
+//               fetch the owner's own registered files from this site (see dataLinks).
+//
+//   dataLinks   [] (the default and what a public site must keep): ?data=URL in the page address is ignored. A private
+//               copy lists the path prefixes it accepts, e.g. dataLinks: ['/files/']: each prefix starts and ends with '/'
+//               and names a folder, not the whole site. A link ?data=URL (repeatable, at most 16; a zip, pk3 or single
+//               file such as a .pak) is then used only when it is a relative or same-origin http(s) address whose
+//               path is under a prefix (no redirects, no %2e/%2f tricks). The files are installed like the player's own
+//               upload (kept in the browser, never sent to relay players, never replacing the player's own files) and
+//               the demo stays beside them. The prefix must be the folder your web server restricts to the owner's
+//               network: registered data must never be served publicly, and anything the page can reach under a
+//               prefix is installed on a click of a link. doc/browser-port/data-hosting.md, "A private copy with your own
+//               registered files".
 //
 //   point320    Where players can get the 3.20 point release (q2-3.20-x86-full-ctf.exe: pak1, pak2 and Capture the Flag).
 //               It must NOT be hosted by this site (id's licence does not allow it). The page shows these links, the
@@ -60,6 +67,7 @@
         { name: 'Internet Archive', url: 'https://archive.org/download/q2-3.20-x86-full-ctf_202003/q2-3.20-x86-full-ctf.exe' }
       ]
     },
+    dataLinks: [],
     relay: '',
     testMode: false
   };
