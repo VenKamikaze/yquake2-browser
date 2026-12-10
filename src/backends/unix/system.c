@@ -496,6 +496,26 @@ Sys_FindClose(void)
    module shares the engine's memory and function table, so a module
    that runs can do anything the page can; hence the consent above.
 
+   One file, nothing more: Emscripten's loader reads the module's first
+   section, dylink.0, and loads every library its "needed" subsection
+   names (from wherever its "runtime path" subsection says, or the game's
+   files: a map, a download), with no check at all. So dylink.0 is read
+   here as the loader reads it, and a module is refused unless it has
+   exactly that one dylink.0 section, first, holding only the
+   subsections the official modules have or a plain side module may have
+   (memory info, export and import info, the target "wasm32"): a needed
+   library, a runtime path or a subsection this check doesn't know is
+   refused.
+
+   A game started by another computer: a server the client is connected
+   to can make it run console commands ("game mymod", "map ..."). Such a
+   game (started while the command buffer still held text a server on
+   another computer sent: sys_game_remote, set by SV_InitGame from
+   cmd_text_remote) runs only the site's own
+   modules: a mod's code is refused, even one the player allowed, and
+   the page is not asked (web/mods.js says so in words). Keys and aliases
+   a server bound earlier are not covered: they run as the player's own.
+
    The check is installed on Module as q2CheckGameModule(bytes) (from a
    constructor, so the page can use it for uploads before the game
    starts), and returns { problem: '' | 'imports' | 'notwasm' | 'notgame',
@@ -521,6 +541,85 @@ EM_JS(void, web_game_check_install, (const char *abi), {
 		}
 		var f = has(wasmImports, name) ? wasmImports[name] : null;
 		return !!f && !f.stub;
+	};
+	/* dylink.0 as the loader reads it from the file (libdylink.js,
+	   getDylinkMetadata): "" if it asks for nothing more than the module */
+	var dylink = function (b) {
+		var o = 9, end = b.length;
+		var leb = function () {
+			var r = 0, m = 1, x;
+			do {
+				if (o >= end || m > 0x800000000) {
+					throw new Error("damaged");
+				}
+				x = b[o++];
+				r += (x & 0x7f) * m;
+				m *= 128;
+			} while (x & 0x80);
+			return r;
+		};
+		var str = function () {
+			var n = leb(), t = "";
+			if (o + n > end) {
+				throw new Error("damaged");
+			}
+			for (var i = 0; i < n && i < 80; i++) {
+				var c = b[o + i];
+				t += c >= 32 && c < 127 ? String.fromCharCode(c) : "?";
+			}
+			o += n;
+			return t;
+		};
+		var list = function () {
+			var n = leb(), out = [];
+			while (n-- > 0) {
+				out.push(str());
+			}
+			return out.slice(0, 4).join(", ") + (out.length > 4 ? " and " + (out.length - 4) + " more" : "");
+		};
+		try {
+			if (b.length < 10 || b[8] !== 0) {
+				return "its first section is not its dylink.0 section";
+			}
+			var whole = leb();
+			end = o + whole;
+			if (end > b.length || str() !== "dylink.0") {
+				return "its first section is not its dylink.0 section";
+			}
+			while (o < end) {
+				var type = b[o++], size = leb(), start = o, n;
+				if (start + size > end) {
+					throw new Error("damaged");
+				}
+				if (type === 1) {
+					leb(); leb(); leb(); leb();
+				} else if (type === 3) {
+					for (n = leb(); n > 0; n--) {
+						str(); leb();
+					}
+				} else if (type === 4) {
+					for (n = leb(); n > 0; n--) {
+						str(); str(); leb();
+					}
+				} else if (type === 6) {
+					if (str() !== "wasm32") {
+						return "it is built for another architecture";
+					}
+				} else if (type === 2) {
+					return "it asks the loader to load other files with it (" + list() + ")";
+				} else if (type === 5) {
+					return "it tells the loader where to look for other files (" + list() + ")";
+				} else {
+					return "its dylink.0 section has a part this engine does not know (type " + type + ")";
+				}
+				if (o !== start + size) {
+					throw new Error("damaged");
+				}
+			}
+		} catch (e) {
+			return "its dylink.0 section is damaged";
+		}
+		return "";
 	};
 	Module.q2CheckGameModule = function (bytes) {
 		var mod;
@@ -552,8 +651,13 @@ EM_JS(void, web_game_check_install, (const char *abi), {
 		if (exports.indexOf("GetGameAPI") < 0) {
 			return { problem: "notgame", missing: [], detail: "it has no GetGameAPI" };
 		}
-		if (!WebAssembly.Module.customSections(mod, "dylink.0").length) {
+		var sections = WebAssembly.Module.customSections(mod, "dylink.0").length;
+		if (!sections) {
 			return { problem: "notgame", missing: [], detail: "it is not built as a side module (no dylink.0 section)" };
+		}
+		var why = sections > 1 ? "it has more than one dylink.0 section" : dylink(bytes);
+		if (why) {
+			return { problem: "notgame", missing: [], detail: why };
 		}
 		return { problem: "", missing: [], detail: "", unverified: typeof wasmImports === "undefined" };
 	};
@@ -599,7 +703,8 @@ EM_JS(int, web_game_trust, (const char *hex), {
 
 /* Tells the page that a module was refused (Module.q2GameRefused, after
    the current frame): kind is "consent" (not allowed yet: the page asks),
-   "imports", "notwasm", "notgame" or "size". */
+   "imports", "notwasm", "notgame", "size" or "remote" (a mod's code in
+   a game another computer started: not asked about). */
 EM_JS(void, web_game_refused, (const char *kind, const char *path, const char *hex, int size, const char *detail), {
 	var info = { kind: UTF8ToString(kind), path: UTF8ToString(path), sha256: UTF8ToString(hex),
 		size: size, detail: UTF8ToString(detail) };
@@ -619,6 +724,10 @@ EM_JS(void, web_game_refused, (const char *kind, const char *path, const char *h
    official ones are 0.2 to 0.7 MB). */
 #define WEB_GAME_MAX_SIZE (8 * 1024 * 1024)
 #define WEB_GAME_DIR "/q2games"
+
+/* The local server was started by commands a server on another computer
+   sent (SV_InitGame sets it from cmd_text_remote). */
+qboolean sys_game_remote;
 
 /* Reads the module at 'name' once, checks it (size, imports, consent)
    and writes the bytes it checked to WEB_GAME_DIR/<sha256>.wasm, whose
@@ -723,7 +832,19 @@ web_prepare_game(const char *name, char *load, size_t loadlen)
 			"this build's loader (no symbol table): only the game ABI was checked\n", name);
 	}
 
-	switch (web_game_trust(hex))
+	r = web_game_trust(hex);
+
+	if ((r != 1) && sys_game_remote)
+	{
+		Com_Printf("Loading library: %s was not run: it is program code from a mod, "
+			"not from this site (SHA-256 %s), and this game was started while you were "
+			"in a game on another computer. Only the site's own game code runs then.\n", name, hex);
+		web_game_refused("remote", name, hex, (int)size, "");
+		free(buf);
+		return false;
+	}
+
+	switch (r)
 	{
 		case 1:
 			break;

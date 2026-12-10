@@ -58,6 +58,7 @@ static char *cmd_argv[MAX_STRING_TOKENS];
 static char *cmd_null_string = "";
 static char cmd_args[MAX_STRING_CHARS];
 sizebuf_t cmd_text;
+qboolean cmd_text_remote;
 byte cmd_text_buf[32768];
 char defer_text_buf[32768];
 
@@ -246,6 +247,12 @@ Cbuf_Execute(void)
 			   leaving it for after we're done waiting */
 			break;
 		}
+	}
+
+	if (!cmd_text.cursize)
+	{
+		/* what a server sent has all run */
+		cmd_text_remote = false;
 	}
 }
 

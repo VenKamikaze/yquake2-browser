@@ -1918,7 +1918,30 @@ sequential is safer.
     other import (`GOT.mem`, a tag, another module) is refused. The module
     must export `GetGameAPI` and have a `dylink.0` section. A module failing
     this is refused in plain words, with the names, and the player is not
-    asked (it could not run). The same check is `Module.q2CheckGameModule`
+    asked (it could not run).
+  - **One file (review fix).** Emscripten's loader (`libdylink.js`,
+    `getDylinkMetadata`/`loadDynamicLibrary`) loads every library a module's
+    `dylink.0` "needed" subsection (type 2) names, from wherever its "runtime
+    path" (type 5) says or the game's files, with no hash or ABI check: a
+    consented mod could have run a `.bsp` of its own or a joiner download.
+    The check (engine and upload alike) reads `dylink.0` as the loader reads
+    it from the file (the first section) and refuses a module unless it has
+    exactly one `dylink.0`, first, with only memory info (1), export info
+    (3), import info (4) and the target `wasm32` (6): needed libraries,
+    runtime paths, unknown types and a damaged section are refused ("it asks
+    the loader to load other files with it (...)"). The official modules
+    have types 1 and 6.
+  - **Games another computer asked for (review fix).** A server can make a
+    client run console commands (`svc_stufftext`), so a host could make a
+    joiner's page run `game mymod; map x`. The client marks the command
+    buffer while it holds text from a server on another computer
+    (`cmd_text_remote`, set in `cl_parse.c` when `CL_ConnectedToRemote()`,
+    cleared once the buffer is empty, so `disconnect` or `wait` first does
+    not help); `SV_InitGame` copies it to `sys_game_remote`, and then
+    `Sys_GetGameAPI` runs only the site's own modules: a mod's code is
+    refused even when allowed, kind `remote`, and the page says so in words
+    without asking. Keys and aliases a server bound earlier and the player
+    then uses count as the player's own commands (not covered). The same check is `Module.q2CheckGameModule`
     (installed by a constructor), which the data panel uses on upload.
   - **Uploads (`web/data.js`).** Only `<moddir>/game.wasm` with `moddir`
     matching `^[a-z0-9_]{1,32}$` (lower-cased, as the game names game
@@ -1929,7 +1952,8 @@ sequential is safer.
     `\0asm` version 1, compile, be a side module with `GetGameAPI` and pass
     the import check; at most 8 MB. Its SHA-256 is stored with it. Every
     other program file (`.wasm` elsewhere, `.so`, `.so.N`, `.dll`, `.dylib`,
-    `.exe` in a folder, scripts, `.js`, `.html` ...) is never kept; a desktop
+    `.exe` in a folder, scripts, `.js`, `.html` ...) is never kept (the file
+    chooser no longer offers `.wasm`: pick the mod's folder); a desktop
     game library in a mod folder is named in the message ("program code for
     a desktop computer"). `install()` checks again (`installable`), so a
     stored record that slipped past could not reach `/q2/<official>/`. A
@@ -1946,7 +1970,10 @@ sequential is safer.
     back under Game data)". Pointer lock is released when it opens, and keys
     inside it never reach the game. Permission is per SHA-256: a session yes
     is kept in memory for the visit, a remembered one in `localStorage`
-    (`yq2-allowed-games`: `{ sha256: { name, at } }`). Routes: **Play**
+    (`yq2-allowed-games`: `{ sha256: { name, at } }`). The page publishes the
+    list the engine reads again before each check, and on the `storage`
+    event (another tab remembered or took back a yes); a yes taken back in
+    another tab is dropped from this tab's visit too. Routes: **Play**
     (`start()` asks before the game starts), **Host** (asks before the game
     starts, or before the commands are sent to a running game), and the
     console (the engine refuses, the page asks, and on a yes says "Start the
@@ -1967,10 +1994,18 @@ sequential is safer.
     `*.so`, `*.so.N`, `*.dll`, `*.dylib` (by the last path component, any
     case, any folder, loose or in any pak) to relay players (`NA_VNET`;
     always in the browser): "Not sending X to P: program code (game
-    modules, libraries) is never sent to relay players." Plain UDP is
-    unchanged. The client's own filter (`CL_DownloadFilter`) gained `.wasm`
-    and is now case-insensitive (it had `.dll`, `.dylib`, `.lib`, `.so`, `.a`,
-    case-sensitive).
+    modules, libraries) is never sent to relay players." Review fix: the
+    extensions count anywhere among the dot-separated parts of the name's
+    last part (`game.dll.bak`, `.so`), and a name a Windows host would read
+    as another file is refused too (a part ending in a dot or a space, an
+    empty part such as a trailing slash, a `~` for 8.3 short names; `:` was
+    refused already). In the browser, loose files of a mod's own folder in
+    the data directory are sent (`FS_LastFileFromModDir`); those of the
+    official folders and of the home directory are not. Plain UDP is
+    unchanged. The client's own filter (`CL_DownloadFilter`) gained `.wasm`;
+    its old substring rule stays case-sensitive as upstream, and an
+    extension match in any case was added (so `x.AIFF` is not refused for
+    `.a`).
   - **Security notes.** A side module shares the engine's linear memory and
     indirect function table, so the import restriction is hygiene, not a
     sandbox: a module that runs can call any table entry and read or write
@@ -1982,38 +2017,50 @@ sequential is safer.
     (ends the page's game); the export list is otherwise the ABI plus
     `main`. Consent cannot be granted by a mod or a link: only the page's
     dialog writes it. No relay or third-party host is contacted for mods.
-  - **Tests added.** `tests/web/mods.js` (98 checks, four scenarios; the
+  - **Tests added.** `tests/web/mods.js` (112 checks, four scenarios; the
     stand-in mods are the build's own `baseq2/game.wasm` with a custom
     section added, i.e. another SHA-256 and the same code, and one with its
-    `strtok` import renamed to the engine's JavaScript `web_exit_message`;
-    `standins.js` gained `withSection` and `renameImport`). `upload`: a mod's
+    `strtok` import renamed to the engine's JavaScript `web_exit_message`,
+    and ones whose `dylink.0` has a needed library, a runtime path or an
+    unknown subsection; `standins.js` gained `withSection`, `renameImport`,
+    `withDylink` and `withNeeded`). `upload`: a mod's
     folder as a zip is kept with its SHA-256 (another `.wasm` in it and a
     text file are not), listed with name, size and short hash, offered by
     Play; `baseq2/` and `ctf/` `game.wasm`, `.so`/`.dll`, a bare `game.wasm`,
-    a non-wasm file, a 9 MB module, a bad import and a folder name with a
-    space are refused in words; Remove. `play`: the question first, focus on
+    a non-wasm file, a 9 MB module, a bad import, a needed library, a runtime
+    path, an unknown `dylink.0` part and a folder name with a space are
+    refused in words; Remove. `play`: the question first, focus on
     Cancel, the exact text with the full hash, Enter on Cancel and Escape run
     nothing, Tab order, Run starts the mod (`game` is the mod's, the engine's
     line names it), not remembered without the box, remembered with it
     (next visit runs unasked), Ask again, a changed file asked again with its
-    hash, the old permission listed apart, Forget my game data clears both.
+    hash, the old permission listed apart, Forget my game data clears both;
+    "Ask again" in one tab takes the permission back in another open tab.
     `console`: `game mymod` + `map demo1`: the engine refuses and says why,
     the page asks (focus on Cancel), Escape keeps the game running, the next
     `map` asks again, Run then "Start the map again" and the map plays; the
-    bad-import module is refused with its name and not asked about; a
-    changed module asked about; an exact copy of the site's module runs
-    unasked. `host`: Host offers the mod, asks first (Cancel: no room), Run:
+    bad-import module is refused with its name and not asked about; a module
+    naming a needed library (another module, as a `.bsp` of the mod) is
+    refused by the engine even when allowed, nothing loaded or asked; a
+    refusal of kind `remote` is said, not asked; a changed module asked
+    about; an exact copy of the site's module runs unasked. `host`: Host offers the mod, asks first (Cancel: no room), Run:
     the room is up with the mod's module and `game`; a joiner without the
     mod plays in the mod's directory, loads no module and is asked nothing,
     gets a file of the mod's pak from the host, its own game refuses a
     `.wasm` and a `.dll`, `cmd download` of `code/evil.wasm`, `code/LIB.DLL`,
     `mymod/game.wasm` and `game.wasm` is refused by the host (with the
-    reason), no program file on the joiner; hosting from a running game asks
-    first too. `tests/net/test-relay.sh` `downloads`: in a second room (a
+    reason), no program file on the joiner; the joiner gets the mod's loose
+    `maps/extra.bsp` (kept by the host's data panel) from the browser host,
+    while a loose base-game file, a loose `.so` in the mod's folder, a name
+    with a trailing dot and one with `~` are refused with their reasons;
+    hosting from a running game asks first too. `tests/net/test-relay.sh` `downloads`: in a second room (a
     room has 8 members and a probe that left keeps its place a while)
     `mymod/game.wasm`, `code/LIBX.DyLib`, `code/libq.so.1` from a third
     party's pak and loose `bin/game.so`, `code/GAMEX86.DLL` are refused to a
-    relay player, with the reason; plain UDP players still get them.
+    relay player, with the reason; plain UDP players still get them; in a
+    third room `mymod/game.wasm.`, `mymod/GAME~1.WAS`, `mymod/game.wasm/`
+    (names), `code/game.dll.bak` and `code/.so` (extensions inside the name)
+    are refused with their reasons, and an ordinary loose file is sent.
   - **Failure proofs (broken in a copy, saw red, restored).** Engine gate
     disabled (`web_game_trust` taken as "allowed", rebuilt): `mods.js
     console` fails 8 (the module runs without the engine refusing; `play`
@@ -2029,18 +2076,31 @@ sequential is safer.
     the page still keep the joiner clean). Focus on Cancel removed (no
     `autofocus`, no `focus()`): `play` fails 3 (focus on the checkbox).
     Remembered permissions not loaded: `play` fails (the remembered mod asks
-    again and does not start).
-  - **Results (this tree).** `mods.js` 98; `lobby.js` x3: 240 each;
-    `netplay.js` 158; `smoke.js` 30; `gameload.js` 8 of 8;
-    `missing-import.sh` 5; `data.js` 114; `gamedata-table.js` 37;
-    `persist.js` 19; `keys.js` 29; `point320.js` 42; `test-relay.sh` (91
+    again and does not start). Review fixes: the engine's `dylink.0` check
+    off (rebuilt): `console` fails 3 (the needed-library module and its
+    `.bsp` are loaded); with `data.js`'s check off too, `upload` fails 4
+    (the three modules are kept). The browser's old rule for loose files
+    (rebuilt): `host` fails ("the joiner gets a loose file of the mod").
+    The odd-name refusal off (native q2ded): `test-relay.sh --only
+    downloads` fails 3; the old last-extension-only rule: it fails 5
+    (`code/game.dll.bak`, `code/.so`, and `libq.so.1`). The `storage`
+    listener off: `play` fails 1 (the other tab still lets its engine run
+    the mod).
+  - **Results (this tree, after the review fixes).** `mods.js` 112;
+    `lobby.js` x3: 240 each; `netplay.js` 158; `smoke.js` 30; `gameload.js`
+    8 of 8; `missing-import.sh` 5; `data.js` 114; `gamedata-table.js` 37;
+    `persist.js` 19; `keys.js` 29; `point320.js` 42; `test-relay.sh` (103
     checks), `test-relay-errors.sh` (22), `test-native-unit.sh` (coopspawn,
     fetch) pass; `check-game-abi.sh` OK on the four modules; `make -j4
-    WITH_SDL3=no` with and without `WITH_VNET` builds with no warnings (as at
-    the base commit); CMake 3.31.10 (venv) native with
-    `-DYQ2_BUILD_CLIENT=OFF` builds without warnings and `ctest` runs 5 of 5;
-    `scripts/build-wasm.sh` without warnings.
-  - **Not verified.** A real third-party mod built for this engine (none
+    WITH_SDL3=no` with and without `WITH_VNET`, from clean, builds with no
+    warnings; CMake 3.31.10 (venv) native with `-DYQ2_BUILD_CLIENT=OFF`
+    builds without warnings and `ctest` runs 5 of 5; `scripts/build-wasm.sh`
+    has no new warnings (a full rebuild shows upstream's three
+    `-Wunused-but-set-global` warnings for the curl-only globals of
+    `cl_download.c`, untouched).
+  - **Not verified.** The `remote` rule end to end (no server here sends a
+    joiner `game`/`map`; the page's side is tested, the engine's flag by
+    review only). A real third-party mod built for this engine (none
     exists yet; the stand-ins run the base game's code), screen readers on
     the dialog, Firefox and Safari (Chromium only; their synchronous compile
     limits may differ from Chromium's 8 MB).
@@ -2169,3 +2229,4 @@ Still open:
 - Windows: code review only; MinGW cross-compile as final wrap-up step (user).
 - Hosts refuse only id's paks (user, during C7). A relay player (`NA_VNET`; in the browser always) is refused a file only when it comes from an id pak: (a) a pak whose SHA-256 is in the engine's list (`fs_id_hashes` in `src/common/filesystem.c`), or (b) a pak with an id name in an id game directory (baseq2/pak0-2, ctf/pak0, xatrix/pak0, rogue/pak0). Hashing is lazy (first download request from a relay player) and cached per pak. Third-party paks' files and loose files are sent; plain UDP is unchanged. What a host shares is the host's responsibility (`doc/browser-port/playing-online.md`). The hash table is marked for extension: xatrix and rogue hashes are added in C8; no hashes are invented (retail pak0, xatrix, rogue are name-only for now).
   Refinement (review of C7): `video/` and `music/` are never sent to relay players, and in the browser no loose file is (the page's loose files are the player's id data). The engine also knows the retail paks by their documented MD5.
+  Refinement (review of C8b): in the browser the loose files of a mod the player added (a game directory of the data directory other than baseq2, ctf, xatrix, rogue) are sent, as a native host's are; program code and names another file system reads as other files (trailing dot, space or slash, `~`) never are.

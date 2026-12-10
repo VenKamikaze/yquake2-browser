@@ -393,6 +393,11 @@ void Cbuf_Execute(void);
 
 /* Pulls off \n terminated lines of text from the command buffer and sends */
 /* them through Cmd_ExecuteString.  Stops when the buffer is empty. */
+
+extern qboolean cmd_text_remote;
+
+/* The command buffer holds text a server on another computer sent */
+/* (svc_stufftext): set by the client, cleared once the buffer is empty. */
 /* Normally called once per frame, but may be explicitly invoked. */
 /* Do not call inside a command function! */
 
@@ -758,6 +763,7 @@ int FS_LoadFile(const char *path, void **buffer);
 #define FS_FileExists(path) (FS_LoadFile2(path, NULL, 0) >= 0)
 qboolean FS_FileInGamedir(const char *file);
 qboolean FS_LastFileFromIdPak(const char **name, const char **why);
+qboolean FS_LastFileFromModDir(const char **dir);
 qboolean FS_AddPAKFromGamedir(const char *pak);
 const char* FS_GetNextRawPath(const char* lastRawPath);
 strlist_t FS_ListMods(void);
@@ -863,6 +869,7 @@ void SCR_DebugGraph(float value, int color);
 
 void CL_Init(void);
 void CL_Drop(void);
+qboolean CL_ConnectedToRemote(void);
 void CL_Shutdown(void);
 void CL_Frame(int packetdelta, int renderdelta, int timedelta, qboolean packetframe, qboolean renderframe);
 void Con_Print(char *text);
@@ -892,6 +899,11 @@ void *Sys_GetProcAddress(void *handle, const char *sym);
 void Sys_FreeLibrary(void *handle);
 void *Sys_LoadLibrary(const char *path, const char *sym, void **handle);
 void *Sys_GetGameAPI(void *parms);
+#ifdef __EMSCRIPTEN__
+/* the game being started was asked for by commands another computer's
+   server sent (src/backends/unix/system.c, set by SV_InitGame) */
+extern qboolean sys_game_remote;
+#endif
 void Sys_UnloadGame(void);
 void Sys_GetWorkDir(char *buffer, size_t len);
 qboolean Sys_SetWorkDir(char *path);

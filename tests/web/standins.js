@@ -145,4 +145,23 @@ function renameImport(wasm, from, to) {
   return Buffer.concat(out);
 }
 
-module.exports = { bytesOf, makePak, makeZip, sha256, retailInstall, customSection, withSection, renameImport };
+// The module with one more subsection at the end of its dylink.0 section (the first section, as the loader reads it):
+// type 2 lists libraries the loader must load with the module ("needed"), type 5 where to look for them ("runtime path").
+function withDylink(wasm, type, payload) {
+  if (wasm[8] !== 0) { throw new Error('withDylink: the first section is not a custom section'); }
+  const [size, p] = readLeb(wasm, 9);
+  const end = p + size;
+  const [nlen, q] = readLeb(wasm, p);
+  if (wasm.subarray(q, q + nlen).toString() !== 'dylink.0') { throw new Error('withDylink: the first section is not dylink.0'); }
+  const sub = Buffer.concat([Buffer.from([type]), leb(payload.length), Buffer.from(payload)]);
+  const body = Buffer.concat([wasm.subarray(p, end), sub]);
+  return Buffer.concat([wasm.subarray(0, 8), Buffer.from([0]), leb(body.length), body, wasm.subarray(end)]);
+}
+// A dylink.0 string list (needed libraries, runtime paths).
+function stringList(names) {
+  return Buffer.concat([leb(names.length)].concat(names.map((n) => { const b = Buffer.from(n); return Buffer.concat([leb(b.length), b]); })));
+}
+// The module asking the loader to load these files with it.
+function withNeeded(wasm, names) { return withDylink(wasm, 2, stringList(names)); }
+
+module.exports = { bytesOf, makePak, makeZip, sha256, retailInstall, customSection, withSection, renameImport, withDylink, stringList, withNeeded };

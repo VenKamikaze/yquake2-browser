@@ -2,16 +2,19 @@
 //
 // A mod's own program code (doc/browser-port/PLAN.md, C8b, the user's decision "Upload to play or host"): a player may
 // add a third-party mod's game.wasm with its files (web/data.js) and play it alone or host it. Before such code first
-// runs the page asks, in plain words, and runs it only on an explicit yes. Joiners never run game code (only the server
-// runs the game module).
+// runs the page asks, in plain words, and runs it only on an explicit yes. A joiner runs no game module for the host's
+// game (only the server runs it), and a game the host's commands make a joiner start runs no mod's code (below).
 //
 // The engine enforces it (Sys_GetGameAPI, src/backends/unix/system.c): it loads a game.wasm only if its SHA-256 is one
 // of this site's own modules (Module.q2OfficialGames, recorded by page.js from what it fetched itself) or one the player
 // allowed (Module.q2TrustedGames, kept here). Anything else ("game mymod" in the console, a menu) is refused before any of
-// its code runs, and the engine tells the page (Module.q2GameRefused), which then asks here.
+// its code runs, and the engine tells the page (Module.q2GameRefused), which then asks here. A game started while the
+// player was in a game on another computer (whose server can send console commands) runs no mod's code at all, allowed
+// or not, and is not asked about: the page says so in words.
 //
 // Allowing is per SHA-256: a changed file is asked about again. "Remember" keeps the yes for that exact file in this
 // browser (localStorage, key yq2-allowed-games: { sha256: { name, at } }); the data panel lists it and can take it back.
+// What another tab of the site remembers or takes back counts here at once (the storage event).
 //
 //   Q2Mods.init({ module, running(), canvas, say(text, isError) })    from page.js
 //   Q2Mods.gate(FS, dataDir, game)   Promise of true when the game may start (no code of its own, the site's, allowed,
@@ -59,10 +62,25 @@
     Object.keys(load()).forEach(function (k) { t[k] = true; });
     cfg.module.q2TrustedGames = t;
   }
+  // Whether the code with this SHA-256 may run. What the engine checks (q2TrustedGames) is published again first, so that
+  // it agrees with what another tab of this site remembered or took back.
   function isTrusted(hex) {
+    publish();
     var off = cfg && cfg.module.q2OfficialGames;
     return !!(off && own(off, hex)) || own(session, hex) || own(load(), hex);
   }
+  // Another tab of this site remembered a yes or took one back ("Ask again", Remove, Forget): what it took back is not
+  // allowed here any more either, not even for this visit.
+  window.addEventListener('storage', function (e) {
+    if (e.key !== KEY && e.key !== null) { return; }
+    var now = load(), before = {};
+    try { before = e.key === null ? {} : JSON.parse(e.oldValue || '{}') || {}; } catch (err) { before = {}; }
+    Object.keys(session).forEach(function (h) {
+      if (e.key === null || (own(before, h) && !own(now, h))) { delete session[h]; }
+    });
+    publish();
+    if (window.Q2DataUI) { Q2DataUI.refresh(); }
+  });
   function allow(hex, name, remember) {
     session[hex] = true;
     if (remember) { var all = load(); all[hex] = { name: name, at: Date.now() }; save(all); }
@@ -83,6 +101,8 @@
   // ---- The question -------------------------------------------------------------------------------------------
 
   function shownPath(p) { return String(p || '').replace(/^\/q2\//, ''); }
+  // The mod's name: the folder its game.wasm is in.
+  function modName(file) { var parts = file.split('/').filter(Boolean); return parts.length > 1 ? parts[parts.length - 2] : file; }
 
   // Asks whether to run the code with this SHA-256 (info: { path, sha256 }). One question at a time: the same file asked
   // again while the question is up gets the same answer. Resolves true (Run this mod) or false (Cancel, Escape).
@@ -96,7 +116,7 @@
     if (isTrusted(info.sha256)) { return Promise.resolve(true); }   // allowed while an earlier question was up
     var dlg = $('consent');
     var file = shownPath(info.path);
-    $('consentmod').textContent = file.split('/')[0];
+    $('consentmod').textContent = modName(file);
     $('consentfile').textContent = file;
     $('consenthash').textContent = info.sha256;
     $('consentremember').checked = false;
@@ -158,6 +178,7 @@
 
   // May the game directory 'game' start? Its game.wasm, if it has one, is the site's, allowed, or the player is asked.
   function gate(FS, dataDir, game) {
+    publish();
     if (!game || !FS) { return Promise.resolve(true); }
     var file = game + '/game.wasm', bytes;
     try { bytes = FS.readFile(dataDir + '/' + file); } catch (e) { return Promise.resolve(true); }   // the base game's code runs
@@ -180,6 +201,12 @@
   function refused(info, FS, dataDir) {
     window.q2Mods.refusals.push(info);
     var file = shownPath(info.path);
+    if (info.kind === 'remote') {
+      // a game another computer's server started (its commands): never asked about, the site's own code only
+      cfg.say('The program code of ' + file + ' was not run: this game was started while you were in a game on another ' +
+        'computer, and then only this site\'s own game code runs. Start the mod yourself (Play, or the console) when you are not in that game.', true);
+      return;
+    }
     if (info.kind !== 'consent' || !HEX.test(info.sha256 || '')) {
       var r = info.kind === 'imports' ? { problem: 'imports', missing: String(info.detail || '').split(' ').filter(Boolean) } :
         { problem: info.kind, detail: info.kind === 'size' ? 'it is larger than a game module may be' : info.detail };

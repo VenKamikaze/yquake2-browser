@@ -447,6 +447,13 @@ SV_InitGame(void)
 	char idmaster[32];
 #endif
 
+#ifdef __EMSCRIPTEN__
+	/* a mod's code may not run in a game another computer's server asked
+	   for with commands it sent (Sys_GetGameAPI, doc/browser-port/PLAN.md
+	   C8b) */
+	sys_game_remote = cmd_text_remote;
+#endif
+
 	if (svs.initialized)
 	{
 		/* cause any connected clients to reconnect */

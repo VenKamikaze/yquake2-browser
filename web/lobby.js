@@ -385,12 +385,16 @@
         pending();
         sendCommands(commandsFor(kind, code));
         closeOverlay();
+      }).catch(function (e) {
+        intent = before;
+        cfg.module.q2NetPending = 0;
+        message('The mod could not be checked: ' + (e && e.message || e), true);
       });
     } else {
       pending();
       Promise.resolve(cfg.start()).then(function (ok) {
         if (ok === false) { intent = before; cfg.module.q2NetPending = 0; updateStart(); }
-      });
+      }).catch(function () { intent = before; cfg.module.q2NetPending = 0; updateStart(); });
     }
   }
 

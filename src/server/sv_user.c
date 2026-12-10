@@ -488,32 +488,67 @@ SV_RefuseDownload(void)
 	SV_SendReply(&msg, 0);
 }
 
-/* A file name that ends in the extension of a program library:
-   .wasm, .so (also libx.so.1), .dll or .dylib, in any case. */
+/* A file name with the extension of a program library anywhere among the
+   dot-separated parts of its last part: .wasm, .so, .dll or .dylib, in
+   any case (game.so, libx.so.1, game.dll.bak, GAME.WASM, .so). */
 static qboolean
 SV_IsProgramCode(const char *name)
 {
-	static const char *ext[] = {".wasm", ".so", ".dll", ".dylib"};
+	static const char *ext[] = {"wasm", "so", "dll", "dylib"};
 	const char *base = strrchr(name, '/');
-	const char *at;
-	size_t i, n;
+	const char *p, *end;
+	size_t i;
 
 	base = base ? base + 1 : name;
-	n = strlen(base);
 
-	for (i = 0; i < sizeof(ext) / sizeof(ext[0]); i++)
+	for (p = strchr(base, '.'); p; p = strchr(p + 1, '.'))
 	{
-		size_t e = strlen(ext[i]);
+		end = strchr(p + 1, '.');
 
-		if ((n >= e) && !Q_strcasecmp(base + n - e, ext[i]))
+		for (i = 0; i < sizeof(ext) / sizeof(ext[0]); i++)
+		{
+			size_t e = strlen(ext[i]);
+
+			if ((end ? (size_t)(end - p - 1) : strlen(p + 1)) == e &&
+				!Q_strncasecmp(p + 1, ext[i], e))
+			{
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
+/* A name some host's file system reads as another file: a part ending in
+   a dot or a space (Windows drops them: "game.dll." is game.dll), an
+   empty part (a trailing or double slash), a '~' (Windows' short names:
+   GAME~1.WAS), a ':' (NTFS streams, refused before too) or a control
+   character. The extension rules can't see through those. */
+static qboolean
+SV_IsAmbiguousName(const char *name)
+{
+	const char *p;
+
+	for (p = name; *p; p++)
+	{
+		if ((*p == '~') || (*p == ':') || ((unsigned char)*p < 32) || (*p == 127))
+		{
+			return true;
+		}
+
+		if (((*p == '.') || (*p == ' ')) && ((p[1] == '/') || (p[1] == '\0')))
+		{
+			return true;
+		}
+
+		if ((*p == '/') && ((p[1] == '/') || (p[1] == '\0')))
 		{
 			return true;
 		}
 	}
 
-	at = Q_strcasestr(base, ".so.");
-
-	return at && (at > base);
+	return false;
 }
 
 /* Is the client the server is talking to a relay player? In the browser
@@ -582,11 +617,22 @@ SV_BeginDownload_f(void)
 		return;
 	}
 
+	/* A name another host's file system could read as a program file
+	   (SV_IsAmbiguousName) is not sent to a relay player either. */
+	if (SV_ClientIsRelayPlayer() && SV_IsAmbiguousName(name))
+	{
+		Com_Printf("Not sending %s to %s: a name that ends in a dot, a space or a slash, or has a '~', "
+				"is never sent to relay players.\n", name, sv_client->name);
+		SV_RefuseDownload();
+		return;
+	}
+
 	/* Program code never goes to a relay player (in the browser to no
-	   player at all): game modules and other libraries (*.wasm, *.so,
-	   *.dll, *.dylib, in any case and any folder, loose or in a pak). In
-	   Quake II only the server runs the game module; a player joining a
-	   mod gets its maps, models and sounds, never its code. */
+	   player at all): game modules and other libraries (.wasm, .so,
+	   .dll, .dylib among the extensions of the name's last part, in any
+	   case and any folder, loose or in a pak). In Quake II only the server
+	   runs the game module; a player joining a mod gets its maps, models
+	   and sounds, never its code. */
 	if (SV_ClientIsRelayPlayer() && SV_IsProgramCode(name))
 	{
 		Com_Printf("Not sending %s to %s: program code (game modules, libraries) is never sent to relay players.\n",
@@ -615,8 +661,11 @@ SV_BeginDownload_f(void)
 	   Files from anyone else's pak (a custom map pack) are sent, and in a
 	   native game so are loose files, as are all files to plain UDP
 	   players, as always; what a host shares is the host's responsibility
-	   (doc/browser-port/playing-online.md). In the browser loose files are
-	   the page's copy of id's data and are not sent either. */
+	   (doc/browser-port/playing-online.md). In the browser the loose files
+	   in baseq2, ctf, xatrix and rogue are the page's copy of id's data and
+	   are not sent; those of a mod the player added (another game
+	   directory of the data directory, web/data.js) are, like a native
+	   host's (program code, video and music were refused above). */
 	if (sv_client->download && SV_ClientIsRelayPlayer())
 	{
 		const char *pakname = NULL, *why = NULL;
@@ -632,11 +681,13 @@ SV_BeginDownload_f(void)
 			}
 		}
 #ifdef __EMSCRIPTEN__
-		else
+		else if (!FS_LastFileFromModDir(NULL))
 		{
-			/* In the browser every loose file in the data directory was put
-			   there by the page from the player's own data (the demo, a
-			   retail install, the 3.20 files): id's, so never sent. */
+			/* In the browser the loose files of the official game
+			   directories were put there by the page from the player's
+			   own data (the demo, a retail install, the 3.20 files): id's,
+			   so never sent. So is anything else that is not a mod's
+			   (the page's home directory: downloads, saves). */
 			Com_Printf("Not sending %s to %s: this page's loose game files come from id's data and are never sent to relay players.\n",
 					name, sv_client->name);
 			FS_FreeFile(sv_client->download);

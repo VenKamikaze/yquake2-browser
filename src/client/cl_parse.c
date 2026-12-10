@@ -1440,6 +1440,11 @@ CL_ParseServerMessage(void)
 			case svc_stufftext:
 				s = MSG_ReadString(&net_message);
 				Com_DPrintf("stufftext: %s\n", s);
+				if (CL_ConnectedToRemote())
+				{
+					/* the commands come from another computer */
+					cmd_text_remote = true;
+				}
 				Cbuf_AddText(s);
 				break;
 

@@ -854,6 +854,10 @@
       start: start,
       // SHA-256 -> path of this site's own game modules as the page recorded them (the engine runs these)
       get officialGames() { return Object.assign({}, Module.q2OfficialGames); },
+      // what the engine may run besides those (web/mods.js publishes it)
+      get trustedGames() { return Object.assign({}, Module.q2TrustedGames); },
+      // as if the engine had refused a module (Sys_GetGameAPI): { kind, path, sha256, size, detail }
+      gameRefused: function (info) { Module.q2GameRefused(info); },
       readFile: function (name) { try { return FS.readFile(name); } catch (e) { return null; } },
       writeFile: function (name, bytes) { FS.writeFile(name, bytes); },
       listFiles: function (dir) { return FS.readdir(dir).filter(function (n) { return n !== '.' && n !== '..'; }); },

@@ -35,6 +35,11 @@ const OFFICIAL = fs.readFileSync(path.join(L.BUILD, 'baseq2', 'game.wasm'));
 const MOD1 = S.withSection(OFFICIAL, 'yq2-test-mod', 'mymod, version 1');
 const MOD2 = S.withSection(OFFICIAL, 'yq2-test-mod', 'mymod, version 2');
 const BADIMP = S.renameImport(OFFICIAL, 'strtok', 'web_exit_message');
+// dylink.0 asking Emscripten's loader for more: a needed library (a map file of the mod's: unchecked code), a runtime
+// path, a subsection nobody knows
+const NEEDED = S.withNeeded(OFFICIAL, ['/q2/needmod/maps/evil.bsp']);
+const RPATH = S.withDylink(OFFICIAL, 5, S.stringList(['/home/web_user/.yq2/needmod']));
+const ODDSUB = S.withDylink(OFFICIAL, 9, Buffer.from([1, 2, 3]));
 const MODPAK = S.makePak({ 'models/mymod/thing.md2': 3000, 'code/evil.wasm': MOD1.subarray(0, 4000), 'code/LIB.DLL': 600 });
 const sha = S.sha256;
 const tmp = fs.mkdtempSync(path.join(N.tmpRoot, 'mods-'));
@@ -184,13 +189,19 @@ async function upload() {
     const one = async (what, files, re) => {
       const x = await pick(m, files);
       const said = x.err + ' ' + x.msg;
-      check(re.test(said) && !x.kept.some((k) => /^(badmagic|bigmod|badimp|my mod)\//.test(k)) && !x.kept.includes('game.wasm'), `${what}: refused in words (${said.trim().slice(0, 200)})`);
+      check(re.test(said) && !x.kept.some((k) => /^(badmagic|bigmod|badimp|my mod|needmod|rpathmod|oddmod)\//.test(k)) && !x.kept.includes('game.wasm'), `${what}: refused in words (${said.trim().slice(0, 200)})`);
     };
     await one('a bare game.wasm', { name: 'game.wasm', mimeType: 'application/wasm', buffer: MOD1 }, /game\.wasm was not kept: a mod's program code must be in the mod's own folder/);
     await one('not WebAssembly', file('badmagic.zip', S.makeZip({ 'badmagic/game.wasm': Buffer.from('MZ this is a program for another computer') })), /badmagic\/game\.wasm was not kept: it is not a WebAssembly module/);
     const big = Buffer.alloc(9 * 1024 * 1024); OFFICIAL.copy(big, 0, 0, 8);
     await one('too big (9 MB)', file('bigmod.zip', S.makeZip({ 'bigmod/game.wasm': big }, { store: true })), /bigmod\/game\.wasm was not kept: it is 9\.00 MB, and a game module may have at most 8\.00 MB/);
     await one('an import outside the game ABI', file('badimp.zip', S.makeZip({ 'badimp/game.wasm': BADIMP })), /badimp\/game\.wasm was not kept: its code needs a function that this engine does not give game modules \(web_exit_message\)/);
+    await one('a needed library in its dylink.0 section', file('needmod.zip', S.makeZip({ 'needmod/game.wasm': NEEDED })),
+      /needmod\/game\.wasm was not kept: it is not a game module this engine runs: it asks the loader to load other files with it \(\/q2\/needmod\/maps\/evil\.bsp\)\. A game module must be one file\./);
+    await one('a runtime path in its dylink.0 section', file('rpathmod.zip', S.makeZip({ 'rpathmod/game.wasm': RPATH })),
+      /rpathmod\/game\.wasm was not kept: it is not a game module this engine runs: it tells the loader where to look for other files \(\/home\/web_user\/\.yq2\/needmod\)/);
+    await one('an unknown dylink.0 part', file('oddmod.zip', S.makeZip({ 'oddmod/game.wasm': ODDSUB })),
+      /oddmod\/game\.wasm was not kept: it is not a game module this engine runs: its dylink\.0 section has a part this engine does not know \(type 9\)/);
     await one('a folder name the game cannot use', file('badname.zip', S.makeZip({ 'My Mod/game.wasm': MOD1 })), /my mod\/game\.wasm was not kept: a mod's folder name may have only letters, digits and _/);
 
     // Remove: the mod's files go, from the browser's copy and the data directory, and Play no longer offers it
@@ -273,7 +284,9 @@ async function play() {
     check(only(await loaded(m), '/q2/mymod/game.wasm'), 'and the engine runs it');
     await m.close();
 
-    // taken back in the data panel
+    // taken back in the data panel; another tab of the page follows at once (the storage event)
+    const tab2 = await openIn(ctx, 'Pia4b');
+    check(await tab2.ev((h) => !!window.q2Test.trustedGames[h], sha(MOD1)), 'another tab: the remembered yes is what its engine may run');
     m = await openIn(ctx, 'Pia4');
     const row = await m.ev(() => document.querySelector('#modlist li[data-mod="mymod"]').textContent);
     check(/Runs without asking/.test(row), `the panel says the mod runs without asking (${row})`);
@@ -281,6 +294,9 @@ async function play() {
     await m.page.click('#modlist li[data-mod="mymod"] button.askagain');
     check(!!(await waitFor(async () => /The page asks before its code runs/.test(await m.ev(() => document.querySelector('#modlist li[data-mod="mymod"]').textContent)) || null, 5000)), '"Ask again" takes it back');
     check(await m.ev(() => localStorage.getItem('yq2-allowed-games')) === '{}', 'nothing is remembered any more');
+    check(!!(await waitFor(async () => (await tab2.ev((h) => !window.q2Test.trustedGames[h] && !window.Q2Mods.isTrusted(h), sha(MOD1))) || null, 5000)),
+      'and the other tab no longer lets its engine run it');
+    await tab2.close();
     await m.close();
     m = await openIn(ctx, 'Pia5');
     await m.page.selectOption('#startgame', 'mymod');
@@ -356,6 +372,32 @@ async function consoleRoute() {
     check((await m.mods()).asked === asked && !(await promptOpen(m)), 'without asking');
     check(/web_exit_message/.test(await m.modsay()), `the page says why (${await m.modsay()})`);
 
+    // a module whose dylink.0 asks the loader for another file (here a "map" of the mod's, which is a module too): refused by
+    // the engine even when the player allowed it, nothing asked, the other file never loaded
+    const asked3 = (await m.mods()).asked;
+    await m.ev(([b, c]) => {
+      const FS = window.q2Test.FS;
+      FS.mkdirTree('/q2/needmod/maps');
+      FS.writeFile('/q2/needmod/game.wasm', new Uint8Array(b));
+      FS.writeFile('/q2/needmod/maps/evil.bsp', new Uint8Array(c));
+    }, [[...NEEDED], [...MOD2]]);
+    await m.ev((h) => { localStorage.setItem('yq2-allowed-games', JSON.stringify(Object.assign(JSON.parse(localStorage.getItem('yq2-allowed-games') || '{}'), { [h]: { name: 'needmod/game.wasm', at: 1 } }))); window.Q2Mods.isTrusted(h); }, sha(NEEDED));
+    check(await m.ev((h) => window.Q2Mods.isTrusted(h) && !!window.q2Test.trustedGames[h], sha(NEEDED)), 'a module with a needed library, allowed by the player (to test the engine alone)');
+    const loadedBefore = (await loaded(m)).length;
+    await m.cmd('game needmod');
+    await m.cmd('map demo1');
+    check(!!(await m.waitOut(/^Loading library: \/q2\/needmod\/game\.wasm: not a game module for this engine: it asks the loader to load other files with it \(\/q2\/needmod\/maps\/evil\.bsp\)$/m, 20000)),
+      'the engine refuses a module whose dylink.0 names a needed library, and says which');
+    await sleep(500);
+    check((await loaded(m)).length === loadedBefore && (await m.mods()).asked === asked3 && !(await promptOpen(m)), 'nothing loaded, nothing asked');
+    check(/asks the loader to load other files/.test(await m.modsay()), `the page says why (${await m.modsay()})`);
+    await m.ev((h) => window.Q2Mods.forget(h), sha(NEEDED));
+
+    // a game another computer's server started (its commands): a mod's code is refused in words, never asked about
+    await m.ev(() => window.q2Test.gameRefused({ kind: 'remote', path: '/q2/mymod/game.wasm', sha256: 'a'.repeat(64), size: 1, detail: '' }));
+    await sleep(300);
+    check(!(await promptOpen(m)) && /started while you were in a game on another computer/.test(await m.modsay()), `a refusal for a game another computer started: said, not asked (${await m.modsay()})`);
+
     // the mod's file changed under the running game: its new SHA-256 is asked about
     const before = (await loaded(m)).length;
     await m.ev((b) => window.q2Test.FS.writeFile('/q2/mymod/game.wasm', new Uint8Array(b)), [...MOD2]);
@@ -422,6 +464,21 @@ async function host() {
     check(!!(await j.waitOut(/^Downloading models\/mymod\/thing\.md2$/m, 10000)), 'the joiner asks the host for a file of the mod\'s pak');
     const got = await waitFor(async () => (await j.ev(() => { const b = window.q2Test.readFile('/home/web_user/.yq2/mymod/models/mymod/thing.md2'); return b ? b.length : 0; })) || null, 20000);
     check(got === 3000, `and gets it from the host's third-party pak (${got} bytes)`);
+    // loose files: the mod's (kept by the host's data panel) are sent; the base game's (id's data) and program code not
+    await h.ev(() => {
+      const FS = window.q2Test.FS;
+      FS.mkdirTree('/q2/baseq2/models/q2test'); FS.writeFile('/q2/baseq2/models/q2test/loose.md2', new Uint8Array(1000));
+      FS.mkdirTree('/q2/mymod/models/mymod'); FS.writeFile('/q2/mymod/models/mymod/libx.so', new Uint8Array(1000));
+    });
+    await j.cmd('download maps/extra.bsp');
+    const gotLoose = await waitFor(async () => (await j.ev(() => { const b = window.q2Test.readFile('/home/web_user/.yq2/mymod/maps/extra.bsp'); return b ? b.length : 0; })) || null, 20000);
+    check(gotLoose === 2000, `the joiner gets a loose file of the mod from the browser host (maps/extra.bsp, ${gotLoose} bytes)`);
+    for (const f of ['models/q2test/loose.md2', 'models/mymod/libx.so', 'maps/extra.bsp.', 'models/mymod/LIBX~1.SO']) { await j.cmd('cmd download ' + f); }
+    const looseSaid = await waitFor(async () => { const t = await h.out(); return /Not sending models\/mymod\/LIBX~1\.SO to Jan/.test(t) ? t : null; }, 10000) || '';
+    check(/^Not sending models\/q2test\/loose\.md2 to Jan: this page's loose game files come from id's data/m.test(looseSaid), 'a loose file of the base game is still refused');
+    check(/^Not sending models\/mymod\/libx\.so to Jan: program code/m.test(looseSaid), 'a loose program file in the mod\'s folder is refused');
+    check(/^Not sending maps\/extra\.bsp\. to Jan: a name that ends in a dot/m.test(looseSaid) && /^Not sending models\/mymod\/LIBX~1\.SO to Jan: a name that ends in a dot, a space or a slash, or has a '~'/m.test(looseSaid),
+      'names another file system could read as another file (a trailing dot, a short name with ~) are refused');
     await j.cmd('download code/evil.wasm');
     check(!!(await j.waitOut(/^Refusing to download a path containing '\.wasm': code\/evil\.wasm$/m, 10000)), 'its own game refuses to download a .wasm');
     await j.cmd('download code/lib.dll');

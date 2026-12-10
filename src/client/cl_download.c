@@ -574,8 +574,10 @@ static qboolean
 CL_DownloadFilter(const char *filename)
 {
 	size_t i;
+	const char *base, *p, *end;
 	/* program code is never downloaded (.wasm: the browser's game
-	   modules, doc/browser-port/PLAN.md C8b); in any case */
+	   modules, doc/browser-port/PLAN.md C8b): these anywhere in the name,
+	   as always, and as an extension of the last part in any case */
 	static const char *extensions[] = {
 		".dll",
 		".dylib",
@@ -594,10 +596,30 @@ CL_DownloadFilter(const char *filename)
 
 	for (i = 0; extensions[i]; i++)
 	{
-		if (Q_strcasestr(filename, extensions[i]))
+		if (strstr(filename, extensions[i]))
 		{
 			Com_Printf("Refusing to download a path containing '%s': %s\n", extensions[i], filename);
 			return true;
+		}
+	}
+
+	base = strrchr(filename, '/');
+	base = base ? base + 1 : filename;
+
+	for (p = strchr(base, '.'); p; p = strchr(p + 1, '.'))
+	{
+		size_t n;
+
+		end = strchr(p + 1, '.');
+		n = end ? (size_t)(end - p) : strlen(p);
+
+		for (i = 0; extensions[i]; i++)
+		{
+			if ((n == strlen(extensions[i])) && !Q_strncasecmp(p, extensions[i], n))
+			{
+				Com_Printf("Refusing to download a file with the extension '%s': %s\n", extensions[i], filename);
+				return true;
+			}
 		}
 	}
 

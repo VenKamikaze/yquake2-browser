@@ -643,6 +643,56 @@
     return out;
   }
 
+  // What a game module's dylink.0 section asks of Emscripten's loader, read as the loader reads it from the file (its
+  // first section): '' if nothing but the module itself, else why not. A "needed" library or a "runtime path" would
+  // make the loader load more files (a map, a download) as program code with no check at all, so those, and parts this
+  // check does not know, are refused (src/backends/unix/system.c does the same before it loads one).
+  function dylinkProblem(b) {
+    var o = 9, end = b.length;
+    function damaged() { throw new Error('damaged'); }
+    function leb() {
+      var r = 0, m = 1, x;
+      do {
+        if (o >= end || m > 0x800000000) { damaged(); }
+        x = b[o++]; r += (x & 0x7f) * m; m *= 128;
+      } while (x & 0x80);
+      return r;
+    }
+    function str() {
+      var n = leb(), t = '';
+      if (o + n > end) { damaged(); }
+      for (var i = 0; i < n && i < 80; i++) { var c = b[o + i]; t += c >= 32 && c < 127 ? String.fromCharCode(c) : '?'; }
+      o += n;
+      return t;
+    }
+    function list() {
+      var out = [];
+      for (var n = leb(); n > 0; n--) { out.push(str()); }
+      return nameList(out, 4);
+    }
+    try {
+      if (b.length < 10 || b[8] !== 0) { return 'its first section is not its dylink.0 section'; }
+      var whole = leb();
+      end = o + whole;
+      if (end > b.length || str() !== 'dylink.0') { return 'its first section is not its dylink.0 section'; }
+      while (o < end) {
+        var type = b[o++], size = leb(), start = o, n;
+        if (start + size > end) { damaged(); }
+        if (type === 1) { leb(); leb(); leb(); leb(); }
+        else if (type === 3) { for (n = leb(); n > 0; n--) { str(); leb(); } }
+        else if (type === 4) { for (n = leb(); n > 0; n--) { str(); str(); leb(); } }
+        else if (type === 6) { if (str() !== 'wasm32') { return 'it is built for another architecture'; } }
+        else if (type === 2) { return 'it asks the loader to load other files with it (' + list() + ')'; }
+        else if (type === 5) { return 'it tells the loader where to look for other files (' + list() + ')'; }
+        else { return 'its dylink.0 section has a part this engine does not know (type ' + type + ')'; }
+        if (o !== start + size) { damaged(); }
+      }
+    } catch (e) {
+      return 'its dylink.0 section is damaged';
+    }
+    return '';
+  }
+
   // Checks a mod's game.wasm before it is kept: its size, the WebAssembly header, that it is a game module (a side module
   // with GetGameAPI) and, when the game's engine has loaded (hooks.checkGame, Module.q2CheckGameModule), that it imports
   // only the game ABI. Resolves '' (fine) or the reason in words. The engine checks all of it again before it loads one.
@@ -655,9 +705,12 @@
     }
     if (typeof WebAssembly === 'undefined' || !WebAssembly.compile) { return Promise.resolve(no + 'this browser has no WebAssembly.'); }
     return WebAssembly.compile(bytes).then(function (mod) {
-      if (!WebAssembly.Module.customSections(mod, 'dylink.0').length || WebAssembly.Module.exports(mod).every(function (e) { return e.name !== 'GetGameAPI'; })) {
+      var sections = WebAssembly.Module.customSections(mod, 'dylink.0').length;
+      if (!sections || WebAssembly.Module.exports(mod).every(function (e) { return e.name !== 'GetGameAPI'; })) {
         return no + 'it is WebAssembly, but not a Quake II game module for this engine (it has no GetGameAPI, or is not built as a side module).';
       }
+      var dl = sections > 1 ? 'it has more than one dylink.0 section' : dylinkProblem(bytes);
+      if (dl) { return no + 'it is not a game module this engine runs: ' + dl + '. A game module must be one file.'; }
       var r = hooks && typeof hooks.checkGame === 'function' ? hooks.checkGame(bytes) : null;
       if (r && r.problem === 'imports') {
         return no + 'its code needs ' + (r.missing.length === 1 ? 'a function' : r.missing.length + ' functions') + ' that this engine does not give game modules (' +

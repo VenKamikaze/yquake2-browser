@@ -124,6 +124,7 @@ char fs_gamedir[MAX_OSPATH];
 qboolean file_from_protected_pak;
 qboolean file_from_pak; /* the last file opened came from a pak or pk3 */
 static fsPack_t *file_pack; /* ... and this is that pack (NULL if none) */
+static const char *file_dir; /* the directory a loose last file is in (NULL if none) */
 
 cvar_t *fs_basedir;
 cvar_t *fs_cddir;
@@ -746,6 +747,64 @@ FS_LastFileFromIdPak(const char **name, const char **why)
 }
 
 /*
+ * Did the last file opened by FS_FOpenFile (or FS_LoadFile) come, as a loose
+ * file, from a game directory of the data directory (-datadir) that is not
+ * one of id's (baseq2, ctf, xatrix, rogue)? In the browser that is a mod the
+ * player added (web/data.js). If not NULL, dir gets the directory's path.
+ */
+qboolean
+FS_LastFileFromModDir(const char **dir)
+{
+	char real[MAX_OSPATH];
+	const char *game;
+	size_t n, i;
+
+	if (file_from_pak || !file_dir)
+	{
+		return false;
+	}
+
+	if (!Sys_Realpath(datadir, real, sizeof(real)))
+	{
+		return false;
+	}
+
+	n = strlen(real);
+
+	while ((n > 1) && (real[n - 1] == '/'))
+	{
+		real[--n] = '\0';
+	}
+
+	if (strncmp(file_dir, real, n) || (file_dir[n] != '/'))
+	{
+		return false;
+	}
+
+	game = file_dir + n + 1;
+
+	if (!*game || strchr(game, '/'))
+	{
+		return false;
+	}
+
+	for (i = 0; i < sizeof(fs_id_names) / sizeof(fs_id_names[0]); i++)
+	{
+		if (!Q_strcasecmp(game, fs_id_names[i].dir))
+		{
+			return false;
+		}
+	}
+
+	if (dir)
+	{
+		*dir = file_dir;
+	}
+
+	return true;
+}
+
+/*
  * Finds the file in the search path. Returns filesize and an open FILE *. Used
  * for streaming data out of either a pak file or a seperate file.
  */
@@ -765,6 +824,7 @@ FS_FOpenFile(const char *rawname, fileHandle_t *f, qboolean gamedir_only)
 	file_from_protected_pak = false;
 	file_from_pak = false;
 	file_pack = NULL;
+	file_dir = NULL;
 
 	// Remove self references and empty dirs from the requested path.
 	// ZIPs and PAKs don't support them, but they may be hardcoded in
@@ -946,6 +1006,8 @@ FS_FOpenFile(const char *rawname, fileHandle_t *f, qboolean gamedir_only)
 					Com_Printf("%s: '%s' (found in '%s').\n",
 						__func__, handle->name, search->path);
 				}
+
+				file_dir = search->path;
 
 				return FS_FileLength(handle->file);
 			}

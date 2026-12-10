@@ -44,8 +44,11 @@
 #              sending ..."); one from a third party's pak and a loose file
 #              are sent; program code (.wasm, .so, .dll, .dylib in any case,
 #              loose or in a third party's pak) is refused to the relay player
-#              ("program code ... is never sent"); plain UDP players get all
-#              of them, as before
+#              ("program code ... is never sent"), as are names another
+#              file system reads as such a file (a trailing dot or slash, a
+#              '~': Windows' short names) and a program extension inside
+#              the name (game.dll.bak); plain UDP players get all of them,
+#              as before
 #   rejoin     a relay player leaves and connects again at once from the
 #              same room address and qport (a page leaving and joining
 #              again): the server gives it its old place (the zombie slot)
@@ -91,6 +94,7 @@ cases="no-relay room impaired lost-connect vanished downloads rejoin loading cli
 if [ "$list" = 1 ]; then echo $cases | tr ' ' '\n'; exit 0; fi
 want() { [ -z "$only" ] || [[ "$1" =~ $only ]]; }
 has() { grep -qaE -- "$2" "$1" 2>/dev/null; }	# has FILE REGEX
+hasline() { grep -qaxF -- "$2" "$1" 2>/dev/null; }	# hasline FILE LINE (exactly)
 
 t_needs
 if t_udp_listening 27910; then
@@ -357,6 +361,32 @@ downloads_case() {
 	t_check "downloads: the server refused exactly the five program files to the relay player" \
 		test "$(grep -ac '^Not sending' "$sd/out.txt")" = 5
 	stop_server downloads-code
+	t_stop_pid "$relay_pid"
+	# names another host's file system reads as a program file (Windows drops a
+	# trailing dot, has 8.3 short names), and a program extension inside the
+	# name: refused whether the file is there or not, in a room of their own
+	home="$t_tmp/downloads-names-srv/.local/share/YamagiQ2/baseq2"
+	mkdir -p "$home/code"
+	head -c 3000 /dev/urandom > "$home/code/game.dll.bak"
+	head -c 3000 /dev/urandom > "$home/code/notes.md2"
+	host_room downloads-names || return
+	for code_file in mymod/game.wasm. mymod/GAME~1.WAS mymod/game.wasm/ code/game.dll.bak code/.so; do
+		t_probe "downloads-name-${code_file//[\/~]/-}" --relay "$R" --timeout 10 --connect --download "$code_file" "room:$code"
+		t_check "downloads: a relay player is refused the name $code_file" \
+			hasline "$probe_out" "probe: download $code_file: refused"
+	done
+	for code_file in mymod/game.wasm. mymod/GAME~1.WAS mymod/game.wasm/; do
+		t_check "downloads: the server says why for $code_file (a name another file system reads as another file)" \
+			hasline "$sd/out.txt" "Not sending $code_file to q2probe: a name that ends in a dot, a space or a slash, or has a '~', is never sent to relay players."
+	done
+	for code_file in code/game.dll.bak code/.so; do
+		t_check "downloads: the server says why for $code_file (a program extension in the name)" \
+			hasline "$sd/out.txt" "Not sending $code_file to q2probe: program code (game modules, libraries) is never sent to relay players."
+	done
+	t_probe downloads-name-ok --relay "$R" --timeout 10 --connect --download code/notes.md2 "room:$code"
+	t_check "downloads: an ordinary loose file beside them is still sent" \
+		has "$probe_out" "^probe: download code/notes\\.md2: sent, 1024 bytes in the first chunk"
+	stop_server downloads-names
 	t_stop_pid "$relay_pid"
 }
 

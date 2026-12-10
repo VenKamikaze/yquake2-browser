@@ -114,6 +114,17 @@ CL_Drop(void)
 }
 
 /*
+ * Is the client in a game on another computer (not this one's own
+ * server)? A server can make the client run commands, so what such a
+ * game asks for is not the player's own choice.
+ */
+qboolean
+CL_ConnectedToRemote(void)
+{
+	return (cls.state >= ca_connected) && !NET_IsLocalAddress(cls.netchan.remote_address);
+}
+
+/*
  * We have gotten a challenge from the server, so try and
  * connect.
  */

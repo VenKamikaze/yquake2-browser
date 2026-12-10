@@ -102,9 +102,14 @@ too. A dedicated server on a port other than 27910 is joined with
     for the MD5, and paks of the sizes of the known ones for the SHA-256.
   - *Video and music.* `video/` and `music/` files are never sent to relay
     players: the game does not need them to play.
-  - *In a page,* loose files in the game directory are the page's copy of
-    id's data (the demo's `players/`, a retail install's files), and none
-    is sent.
+  - *In a page,* loose files in `baseq2`, `ctf`, `xatrix` and `rogue` are
+    the page's copy of id's data (the demo's `players/`, a retail install's
+    files), and none is sent. The loose files of a mod you added (its own
+    folder, such as a map in `mymod/maps/`) are sent, like a native host's.
+  - *Program code and odd names.* `.wasm`, `.so`, `.dll` and `.dylib` files
+    are never sent to relay players (below), nor is a name that ends in a
+    dot, a space or a slash or has a `~` (a Windows host would read
+    `game.dll.` as `game.dll`, and `GAME~1.WAS` as a short name).
   A joiner without the host's map, or without the data for the host's game
   (an addon such as The Reckoning), is told which and does not get in. A
   joiner who has the data needs no choice of its own: the host's server tells
@@ -133,8 +138,10 @@ page can play such a mod alone or host it.
   - a folder name other than letters, digits and `_` (at most 32);
   - a file that is not a WebAssembly game module (no `GetGameAPI`, not a
     side module), one larger than 8 MB (the most a browser compiles at once
-    in a page), and one that needs a function the engine does not give game
-    modules (the list is `scripts/game-abi.txt`);
+    in a page), one that needs a function the engine does not give game
+    modules (the list is `scripts/game-abi.txt`), and one that asks the
+    browser's loader to load other files with it (a game module must be one
+    file: the loader would run those unchecked);
   - any other program file: `.so`, `.dll` and `.dylib` (desktop game code,
     which a browser cannot run) and other executables are never kept.
   The page keeps the file unchanged with its SHA-256. **Game data** lists
@@ -152,19 +159,26 @@ page can play such a mod alone or host it.
   file: a changed `game.wasm` (another SHA-256) is asked about again. When
   you allowed it from the console, start the map again (`map demo1`). The
   engine itself refuses a mod's code whose SHA-256 you have not allowed,
-  so nothing gets past the question.
+  so nothing gets past the question. What you allow or take back in one tab
+  of the page counts in its other tabs at once.
 - **What the warning means.** A browser game module shares the engine's
   memory: it is not sandboxed from the page. Only run code from someone you
   trust, exactly as with a program you download.
 - **Hosting.** **Host** offers the mod among the games, with its own maps
   and the base game's. The host's game runs the mod's code.
-- **Joining.** A joiner never downloads or runs game code: the host's game
-  sets the joiner's game directory, and the joiner plays with its own data
-  and the files the host may send (files from the mod's own paks). A host
-  never sends program code (`.wasm`, `.so`, `.dll`, `.dylib`, in any case
-  and any folder) to a player in a relay room, and the game itself, in a
-  page or native, refuses to download such a file from any server. A native
-  server still offers its files to plain UDP players as before.
+- **Joining.** A joiner does not need, download or run the mod's code: the
+  host's game sets the joiner's game directory, and the joiner plays with
+  its own data and the files the host may send (files from the mod's paks
+  and its loose files). A host never sends program code (`.wasm`, `.so`,
+  `.dll`, `.dylib` among a name's extensions, in any case and any folder)
+  to a player in a relay room, and the game itself, in a page or native,
+  refuses to download such a file from any server. A native server still
+  offers its files to plain UDP players as before. A server can make a
+  joiner's game run console commands (Quake II always could), including
+  `game` and `map`: a game started that way runs only the site's own game
+  code, never a mod's, even one you allowed, and the page says so instead
+  of asking. (Keys or aliases a server set earlier, which you then use,
+  count as your own commands.)
 
 ## What the messages mean
 
