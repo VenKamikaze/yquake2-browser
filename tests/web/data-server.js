@@ -28,7 +28,7 @@ async function dataServer(opts) {
     routes['/q2-314-demo-x86.exe'] = fs.readFileSync(DEMO);
     routes['/license.txt'] = fs.readFileSync(path.join(t.root, 'testdata', 'license.txt'));
   }
-  if (opts.config !== undefined) { routes['/config.js'] = Buffer.from(opts.config); }
+  if (opts.config !== undefined) { routes[(opts.mount || '') + '/config.js'] = Buffer.from(opts.config); }
   const mode = {}, log = [], reqs = [], etag = {};
   const server = http.createServer((req, res) => {
     const url = decodeURIComponent(req.url.split('?')[0]);
